@@ -25,23 +25,25 @@ class FrequencyResponseGraph extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      height: height,
-      decoration: BoxDecoration(
-        color: AppColors.backgroundBlack,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: AppColors.chipBorder),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: CustomPaint(
-        painter: _FrequencyResponsePainter(
-          responseDb: responseDb,
-          outputSpectrum: outputSpectrum,
-          parametricNodes: parametricNodes,
-          showParametricNodes: showParametricNodes,
-          bypassed: bypassed,
+    return RepaintBoundary(
+      child: Container(
+        height: height,
+        decoration: BoxDecoration(
+          color: AppColors.backgroundBlack,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: AppColors.chipBorder),
         ),
-        child: const SizedBox.expand(),
+        clipBehavior: Clip.antiAlias,
+        child: CustomPaint(
+          painter: _FrequencyResponsePainter(
+            responseDb: responseDb,
+            outputSpectrum: outputSpectrum,
+            parametricNodes: parametricNodes,
+            showParametricNodes: showParametricNodes,
+            bypassed: bypassed,
+          ),
+          child: const SizedBox.expand(),
+        ),
       ),
     );
   }
@@ -179,7 +181,13 @@ class _FrequencyResponsePainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant _FrequencyResponsePainter oldDelegate) => true;
+  bool shouldRepaint(covariant _FrequencyResponsePainter oldDelegate) {
+    return !identical(oldDelegate.responseDb, responseDb) ||
+        !identical(oldDelegate.outputSpectrum, outputSpectrum) ||
+        !identical(oldDelegate.parametricNodes, parametricNodes) ||
+        oldDelegate.showParametricNodes != showParametricNodes ||
+        oldDelegate.bypassed != bypassed;
+  }
 }
 
 class DualSpectrumAnalyzer extends StatelessWidget {
@@ -196,20 +204,22 @@ class DualSpectrumAnalyzer extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      height: height,
-      decoration: BoxDecoration(
-        color: AppColors.backgroundBlack,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: AppColors.chipBorder),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: CustomPaint(
-        painter: _DualSpectrumPainter(
-          inputSpectrum: inputSpectrum,
-          outputSpectrum: outputSpectrum,
+    return RepaintBoundary(
+      child: Container(
+        height: height,
+        decoration: BoxDecoration(
+          color: AppColors.backgroundBlack,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: AppColors.chipBorder),
         ),
-        child: const SizedBox.expand(),
+        clipBehavior: Clip.antiAlias,
+        child: CustomPaint(
+          painter: _DualSpectrumPainter(
+            inputSpectrum: inputSpectrum,
+            outputSpectrum: outputSpectrum,
+          ),
+          child: const SizedBox.expand(),
+        ),
       ),
     );
   }
@@ -281,7 +291,10 @@ class _DualSpectrumPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant _DualSpectrumPainter oldDelegate) => true;
+  bool shouldRepaint(covariant _DualSpectrumPainter oldDelegate) {
+    return !identical(oldDelegate.inputSpectrum, inputSpectrum) ||
+        !identical(oldDelegate.outputSpectrum, outputSpectrum);
+  }
 }
 
 class DbMeterRow extends StatelessWidget {

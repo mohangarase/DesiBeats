@@ -51,6 +51,13 @@ void AudioAnalyzerModule::pushSample(
 
   if (++hopCounter_ >= kFftSize / 2) {
     hopCounter_ = 0;
+    if (inPeakL_ < 1.0e-7f && inPeakR_ < 1.0e-7f &&
+        outPeakL_ < 1.0e-7f && outPeakR_ < 1.0e-7f) {
+      cachedInSpec_.fill(-90.0f);
+      cachedOutSpec_.fill(-90.0f);
+      cachedCorrelation_ = 1.0f;
+      return;
+    }
     computeLogSpectrum(inMonoRing_.data(), ringWrite_, cachedInSpec_.data());
     computeLogSpectrum(outMonoRing_.data(), ringWrite_, cachedOutSpec_.data());
 

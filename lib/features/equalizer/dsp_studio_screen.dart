@@ -3,7 +3,6 @@ import 'package:provider/provider.dart';
 
 import '../../core/theme/app_colors.dart';
 import '../../state/dsp_provider.dart';
-import '../../state/player_provider.dart';
 import 'panels/bass_and_dynamics_panels.dart';
 import 'panels/eq_core_panels.dart';
 import 'panels/presets_and_devices_panels.dart';
@@ -63,20 +62,40 @@ class _DspStudioScreenState extends State<DspStudioScreen> {
     super.dispose();
   }
 
+  Widget _buildPanel(int index, DspProvider dsp) {
+    return switch (index) {
+      0 => MainEqualizerPanel(
+          dsp: dsp,
+          onJumpToPanel: (idx) => setState(() => _selectedPanel = idx),
+        ),
+      1 => GraphicEqualizerPanel(dsp: dsp),
+      2 => ParametricEqualizerPanel(dsp: dsp),
+      3 => BassEnhancementPanel(dsp: dsp),
+      4 => HarmonicBassPanel(dsp: dsp),
+      5 => DynamicEqualizerPanel(dsp: dsp),
+      6 => MultibandCompressorPanel(dsp: dsp),
+      7 => TruePeakLimiterPanel(dsp: dsp),
+      8 => StereoSpatialPanel(dsp: dsp),
+      9 => ReverbAndAmbiencePanel(dsp: dsp),
+      10 => AudioAnalyzerPanel(dsp: dsp),
+      11 => PresetManagerPanel(dsp: dsp),
+      _ => DeviceProfilesAndCalibrationPanel(dsp: dsp),
+    };
+  }
+
   @override
   Widget build(BuildContext context) {
     final dsp = context.watch<DspProvider>();
-    final player = context.watch<PlayerProvider>();
     final cfg = dsp.config;
 
     return Scaffold(
       backgroundColor: AppColors.backgroundBlack,
       appBar: AppBar(
-        titleSpacing: 8,
+        titleSpacing: 4,
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text('DesiBeats DSP Studio'),
+            const Text('DesiBeats DSP'),
             Text(
               '${dsp.selectedProfileRoute.label} • ${dsp.diagnostics.sampleRate} Hz',
               style: const TextStyle(
@@ -90,9 +109,10 @@ class _DspStudioScreenState extends State<DspStudioScreen> {
         actions: [
           // A/B Compare Original vs Processed
           Padding(
-            padding: const EdgeInsets.only(right: 4),
+            padding: const EdgeInsets.only(right: 2),
             child: FilterChip(
-              label: Text(dsp.compareOriginalDry ? 'ORIG (DRY)' : 'A/B Compare'),
+              visualDensity: VisualDensity.compact,
+              label: Text(dsp.compareOriginalDry ? 'DRY' : 'A/B'),
               selected: dsp.compareOriginalDry,
               onSelected: (_) => dsp.toggleCompareDry(),
               selectedColor: AppColors.warning.withValues(alpha: 0.3),
@@ -120,56 +140,6 @@ class _DspStudioScreenState extends State<DspStudioScreen> {
       ),
       body: Column(
         children: [
-          // Source & Real-Time Engine Status Banner
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 7),
-            color: AppColors.midnightNavy,
-            child: Row(
-              children: [
-                Icon(
-                  dsp.isGlobalBypass
-                      ? Icons.power_settings_new_rounded
-                      : (player.isCustomDspActive || !player.hasTrack
-                          ? Icons.memory_rounded
-                          : Icons.info_outline_rounded),
-                  size: 15,
-                  color: dsp.isGlobalBypass
-                      ? AppColors.warning
-                      : (player.isCustomDspActive || !player.hasTrack
-                          ? AppColors.success
-                          : AppColors.warning),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    dsp.isGlobalBypass
-                        ? (dsp.compareOriginalDry
-                            ? 'Comparing unprocessed DRY audio signal path'
-                            : 'Master DSP Bypassed (dry pass-through)')
-                        : (player.hasTrack
-                            ? player.dspRoutingStatus
-                            : 'C++17 32-bit Float Engine Ready • Play any local track'),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 11.5,
-                      color: AppColors.textSecondary,
-                    ),
-                  ),
-                ),
-                Text(
-                  'CPU ${dsp.telemetry.cpuLoadPercent.toStringAsFixed(1)}%',
-                  style: const TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w700,
-                    color: AppColors.accentSoft,
-                  ),
-                ),
-              ],
-            ),
-          ),
-
           // 13-Panel Selector Bar
           SizedBox(
             height: 48,
@@ -202,27 +172,7 @@ class _DspStudioScreenState extends State<DspStudioScreen> {
           ),
 
           Expanded(
-            child: IndexedStack(
-              index: _selectedPanel,
-              children: [
-                MainEqualizerPanel(
-                  dsp: dsp,
-                  onJumpToPanel: (idx) => setState(() => _selectedPanel = idx),
-                ),
-                GraphicEqualizerPanel(dsp: dsp),
-                ParametricEqualizerPanel(dsp: dsp),
-                BassEnhancementPanel(dsp: dsp),
-                HarmonicBassPanel(dsp: dsp),
-                DynamicEqualizerPanel(dsp: dsp),
-                MultibandCompressorPanel(dsp: dsp),
-                TruePeakLimiterPanel(dsp: dsp),
-                StereoSpatialPanel(dsp: dsp),
-                ReverbAndAmbiencePanel(dsp: dsp),
-                AudioAnalyzerPanel(dsp: dsp),
-                PresetManagerPanel(dsp: dsp),
-                DeviceProfilesAndCalibrationPanel(dsp: dsp),
-              ],
-            ),
+            child: _buildPanel(_selectedPanel, dsp),
           ),
         ],
       ),

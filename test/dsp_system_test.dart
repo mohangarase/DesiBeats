@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:velour_music/data/services/global_equalizer_service.dart';
 import 'package:velour_music/data/services/local_storage_service.dart';
 import 'package:velour_music/dsp/models/audio_device_profile.dart';
 import 'package:velour_music/dsp/models/dsp_models.dart';
@@ -92,6 +93,53 @@ void main() {
     dsp.dispose();
   });
 
+  test('GlobalEqualizerState parses external sessions and syncs mock global EQ service', () async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final storage = LocalStorageService(prefs);
+
+    final parsed = GlobalEqualizerState.fromMap({
+      'supported': true,
+      'enabled': true,
+      'globalMixFallback': true,
+      'backendName': 'Android DynamicsProcessing (31-Band + MBC + Limiter)',
+      'statusMessage': 'Active on 1 external app session(s)',
+      'sessions': [
+        {
+          'sessionId': 42,
+          'packageName': 'com.spotify.music',
+          'appLabel': 'Spotify',
+          'backendName': 'DynamicsProcessing (31-Band + MBC + Limiter)',
+          'active': true,
+        },
+      ],
+    }, platformSupported: true);
+
+    expect(parsed.enabled, isTrue);
+    expect(parsed.sessions.length, 1);
+    expect(parsed.sessions.first.appLabel, 'Spotify');
+    expect(parsed.sessions.first.sessionId, 42);
+
+    final fakeGlobalEq = _FakeGlobalEqualizerService();
+    final dsp = DspProvider(
+      storage: storage,
+      globalEqualizerService: fakeGlobalEq,
+    );
+    await dsp.setGlobalEqualizerEnabled(true);
+    expect(dsp.globalEqState.enabled, isTrue);
+    expect(fakeGlobalEq.lastPushCount, greaterThanOrEqualTo(1));
+
+    dsp.applyPreset(kBuiltInDspPresets.firstWhere((p) => p.id == 'desi_dj'));
+    expect(fakeGlobalEq.lastBypass, isFalse);
+
+    dsp.toggleCompareDry();
+    expect(fakeGlobalEq.lastBypass, isTrue);
+
+    await dsp.setGlobalEqualizerEnabled(false);
+    expect(dsp.globalEqState.enabled, isFalse);
+    dsp.dispose();
+  });
+
   testWidgets('DspStudioScreen switches cleanly across all 13 panels', (tester) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1.0;
@@ -117,7 +165,8 @@ void main() {
     );
     await tester.pump();
 
-    expect(find.text('DesiBeats DSP Studio'), findsOneWidget);
+    expect(find.text('DesiBeats DSP'), findsOneWidget);
+    expect(find.text('System-Wide Global Equalizer'), findsOneWidget);
 
     for (int i = 0; i < 13; i++) {
       final tab = find.byKey(ValueKey('dsp_panel_tab_$i'));
@@ -136,4 +185,58 @@ void main() {
     }
     expect(tester.takeException(), isNull);
   });
+}
+
+class _FakeGlobalEqualizerService extends GlobalEqualizerService {
+  bool _enabled = false;
+  bool _mixFallback = false;
+  int lastPushCount = 0;
+  bool lastBypass = false;
+
+  @override
+  bool get isPlatformSupported => true;
+
+  @override
+  Future<GlobalEqualizerState> setEnabled(
+    bool enabled, {
+    bool globalMixFallback = false,
+  }) async {
+    _enabled = enabled;
+    _mixFallback = globalMixFallback;
+    return GlobalEqualizerState(
+      supported: true,
+      enabled: _enabled,
+      globalMixFallback: _mixFallback,
+      statusMessage: _enabled ? 'Listening for external audio apps' : 'OFF',
+    );
+  }
+
+  @override
+  Future<GlobalEqualizerState> setGlobalMixFallback(bool enabled) async {
+    _mixFallback = enabled;
+    return GlobalEqualizerState(
+      supported: true,
+      enabled: _enabled,
+      globalMixFallback: _mixFallback,
+    );
+  }
+
+  @override
+  Future<GlobalEqualizerState> getStatus() async {
+    return GlobalEqualizerState(
+      supported: true,
+      enabled: _enabled,
+      globalMixFallback: _mixFallback,
+    );
+  }
+
+  @override
+  Future<void> pushParameters({
+    required DspConfiguration config,
+    required List<double> iso31CompositeGainsDb,
+    required bool forceBypass,
+  }) async {
+    lastPushCount += 1;
+    lastBypass = forceBypass || config.globalBypass;
+  }
 }

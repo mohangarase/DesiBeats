@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/theme/app_colors.dart';
+import '../../../dsp/models/dsp_models.dart';
 import '../../../state/dsp_provider.dart';
 import '../widgets/dsp_graphs.dart';
 import '../widgets/dsp_studio_widgets.dart';
@@ -14,7 +15,6 @@ class StereoSpatialPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cfg = dsp.config;
-    final t = dsp.telemetry;
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
@@ -26,7 +26,11 @@ class StereoSpatialPanel extends StatelessWidget {
           onToggle: (v) => dsp.updateConfig(cfg.copyWith(stereoEnabled: v)),
           child: Column(
             children: [
-              StereoCorrelationBar(correlation: t.stereoCorrelation),
+              ValueListenableBuilder<DspTelemetrySnapshot>(
+                valueListenable: dsp.telemetryNotifier,
+                builder: (_, t, _) =>
+                    StereoCorrelationBar(correlation: t.stereoCorrelation),
+              ),
               const SizedBox(height: 12),
               DspSliderTile(
                 label: 'Mid-Side Stereo Width',
@@ -273,7 +277,6 @@ class AudioAnalyzerPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final t = dsp.telemetry;
     final diag = dsp.diagnostics;
 
     double peakToDb(double lin) {
@@ -281,9 +284,11 @@ class AudioAnalyzerPanel extends StatelessWidget {
       return (20.0 * _log10(lin)).clamp(-90.0, 6.0);
     }
 
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
-      children: [
+    return ValueListenableBuilder<DspTelemetrySnapshot>(
+      valueListenable: dsp.telemetryNotifier,
+      builder: (_, t, _) => ListView(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
+        children: [
         DspSectionCard(
           title: 'Real-Time Dual FFT Spectrum (Input vs Output)',
           subtitle: 'Amber line = dry input • Blue bars = processed DSP output',
@@ -295,7 +300,11 @@ class AudioAnalyzerPanel extends StatelessWidget {
                 height: 195,
               ),
               const SizedBox(height: 10),
-              StereoCorrelationBar(correlation: t.stereoCorrelation),
+              ValueListenableBuilder<DspTelemetrySnapshot>(
+                valueListenable: dsp.telemetryNotifier,
+                builder: (_, t, _) =>
+                    StereoCorrelationBar(correlation: t.stereoCorrelation),
+              ),
             ],
           ),
         ),
@@ -369,7 +378,8 @@ class AudioAnalyzerPanel extends StatelessWidget {
             ],
           ),
         ),
-      ],
+        ],
+      ),
     );
   }
 

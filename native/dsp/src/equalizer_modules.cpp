@@ -63,7 +63,7 @@ void GraphicEqualizerModule::updateParameters(
 void GraphicEqualizerModule::processSample(float& l, float& r) noexcept {
   if (!enabled_) return;
   for (int i = 0; i < DESIBEATS_GRAPHIC_BANDS; ++i) {
-    if (!activeMask_[i]) continue;
+    if (!activeMask_[i] || filters_[i].isFlatBypassReady()) continue;
     filters_[i].processSample(l, r, 0.015f);
   }
 }

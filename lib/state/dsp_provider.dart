@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
+import '../data/services/global_equalizer_service.dart';
 import '../data/services/local_storage_service.dart';
 import '../data/services/native_dsp_player_service.dart';
 import '../dsp/ffi/dsp_ffi_bindings.dart';
@@ -14,9 +15,11 @@ class DspProvider extends ChangeNotifier {
   DspProvider({
     required this._storage,
     this._nativePlayerService,
-  }) {
+    GlobalEqualizerService? globalEqualizerService,
+  }) : _globalEqService = globalEqualizerService ?? GlobalEqualizerService() {
     _loadPersistedState();
     _initNativeAndFfi();
+    _initGlobalEqualizer();
   }
 
   static const String _kConfigKey = 'desibeats_dsp_active_config_v1';
@@ -26,13 +29,18 @@ class DspProvider extends ChangeNotifier {
   static const String _kAutoSwitchDeviceKey = 'desibeats_dsp_auto_device_v1';
   static const String _kCustomCalibrationsKey = 'desibeats_dsp_custom_cals_v1';
   static const String _kActiveCalIdKey = 'desibeats_dsp_active_cal_id_v1';
+  static const String _kGlobalEqEnabledKey = 'desibeats_global_eq_enabled_v1';
+  static const String _kGlobalMixFallbackKey = 'desibeats_global_eq_mix_v1';
 
   final LocalStorageService _storage;
   final NativeDspPlayerService? _nativePlayerService;
+  final GlobalEqualizerService _globalEqService;
   DspFfiBindings? _ffi;
   StreamSubscription<NativePlayerEvent>? _nativeEventSub;
+  StreamSubscription<GlobalEqualizerState>? _globalEqSub;
   Timer? _telemetryTimer;
   int _telemetryListeners = 0;
+  bool _disposed = false;
 
   DspConfiguration _config = const DspConfiguration();
   String _activePresetId = 'studio_reference';
@@ -51,7 +59,17 @@ class DspProvider extends ChangeNotifier {
   final Map<AudioDeviceRouteType, AudioDeviceProfile> _deviceProfiles = {};
 
   DspTelemetrySnapshot _telemetry = const DspTelemetrySnapshot();
+  final ValueNotifier<DspTelemetrySnapshot> telemetryNotifier =
+      ValueNotifier<DspTelemetrySnapshot>(const DspTelemetrySnapshot());
   List<double> _frequencyResponseDb = List<double>.filled(64, 0.0);
+
+  GlobalEqualizerState _globalEqState = const GlobalEqualizerState(supported: false);
+  bool _savedGlobalEqEnabled = false;
+  bool _savedGlobalMixFallback = false;
+
+  GlobalEqualizerState get globalEqState => _globalEqState;
+  bool get globalEqSupported => _globalEqService.isPlatformSupported;
+  String get globalEqPlatformNote => _globalEqService.platformLimitationNote;
 
   DspConfiguration get config => _config;
   String get activePresetId => _activePresetId;
@@ -117,9 +135,11 @@ class DspProvider extends ChangeNotifier {
       }
 
       final diag = await native.getEngineDiagnostics();
+      if (_disposed) return;
       if (diag != null) _diagnostics = diag;
 
       _nativeEventSub = native.events.listen((evt) {
+        if (_disposed) return;
         if (evt.event == 'route_changed') {
           final nextRoute = AudioDeviceRouteType.fromId(
               evt.data['routeType'] as String?);
@@ -144,12 +164,16 @@ class DspProvider extends ChangeNotifier {
       _pushConfigToNative();
     }
     refreshDiagnostics();
-    notifyListeners();
+    if (!_disposed) notifyListeners();
   }
 
   void _loadPersistedState() {
     _autoSwitchDeviceProfile =
         (_storage.getString(_kAutoSwitchDeviceKey) ?? 'true') == 'true';
+    _savedGlobalEqEnabled =
+        (_storage.getString(_kGlobalEqEnabledKey) ?? 'false') == 'true';
+    _savedGlobalMixFallback =
+        (_storage.getString(_kGlobalMixFallbackKey) ?? 'false') == 'true';
     _activePresetId = _storage.getString(_kPresetIdKey) ?? 'studio_reference';
     _activeCalibrationId = _storage.getString(_kActiveCalIdKey);
 
@@ -237,6 +261,86 @@ class DspProvider extends ChangeNotifier {
     if (_ffi?.isAttached == true) {
       _frequencyResponseDb = _ffi!.computeFrequencyResponse();
     }
+    if (_globalEqState.enabled || _savedGlobalEqEnabled) {
+      _syncGlobalEqualizerParameters();
+    }
+  }
+
+  Future<void> _initGlobalEqualizer() async {
+    if (!_globalEqService.isPlatformSupported) {
+      _globalEqState = GlobalEqualizerState(
+        supported: false,
+        statusMessage: _globalEqService.platformLimitationNote,
+      );
+      notifyListeners();
+      return;
+    }
+
+    _globalEqSub = _globalEqService.stateStream.listen((state) {
+      if (_disposed) return;
+      _globalEqState = state;
+      if (_savedGlobalEqEnabled != state.enabled) {
+        _savedGlobalEqEnabled = state.enabled;
+        unawaited(_storage.setString(_kGlobalEqEnabledKey, state.enabled.toString()));
+      }
+      notifyListeners();
+    });
+
+    if (_savedGlobalEqEnabled) {
+      _globalEqState = await _globalEqService.setEnabled(
+        true,
+        globalMixFallback: _savedGlobalMixFallback,
+      );
+      if (_disposed) return;
+      await _syncGlobalEqualizerParameters();
+    } else {
+      _globalEqState = await _globalEqService.getStatus();
+    }
+    if (!_disposed) notifyListeners();
+  }
+
+  Future<void> setGlobalEqualizerEnabled(bool enabled) async {
+    _savedGlobalEqEnabled = enabled;
+    await _storage.setString(_kGlobalEqEnabledKey, enabled.toString());
+    if (_disposed) return;
+    _globalEqState = await _globalEqService.setEnabled(
+      enabled,
+      globalMixFallback: _savedGlobalMixFallback,
+    );
+    if (_disposed) return;
+    if (enabled) {
+      await _syncGlobalEqualizerParameters();
+    }
+    if (!_disposed) notifyListeners();
+  }
+
+  Future<void> setGlobalMixFallback(bool enabled) async {
+    _savedGlobalMixFallback = enabled;
+    await _storage.setString(_kGlobalMixFallbackKey, enabled.toString());
+    if (_disposed) return;
+    _globalEqState = await _globalEqService.setGlobalMixFallback(enabled);
+    if (_disposed) return;
+    if (_globalEqState.enabled) {
+      await _syncGlobalEqualizerParameters();
+    }
+    if (!_disposed) notifyListeners();
+  }
+
+  Future<void> refreshGlobalEqualizerStatus() async {
+    _globalEqState = await _globalEqService.getStatus();
+    if (!_disposed) notifyListeners();
+  }
+
+  Future<void> _syncGlobalEqualizerParameters() async {
+    if (!_globalEqService.isPlatformSupported) return;
+    final iso31 = _ffi?.isAttached == true
+        ? _ffi!.computeIso31CompositeResponse(_config)
+        : List<double>.from(_config.graphicBandGainsDb);
+    await _globalEqService.pushParameters(
+      config: _config,
+      iso31CompositeGainsDb: iso31,
+      forceBypass: _compareOriginalDry,
+    );
   }
 
   Future<void> _persistState() async {
@@ -445,6 +549,7 @@ class DspProvider extends ChangeNotifier {
 
   Future<void> refreshDiagnostics() async {
     final diag = await _nativePlayerService?.getEngineDiagnostics();
+    if (_disposed) return;
     if (diag != null) {
       _diagnostics = diag;
       notifyListeners();
@@ -474,15 +579,19 @@ class DspProvider extends ChangeNotifier {
 
   void _pollTelemetry() {
     if (_ffi == null || !_ffi!.isAttached) return;
-    _telemetry = _ffi!.readTelemetry();
-    _frequencyResponseDb = _ffi!.computeFrequencyResponse();
-    notifyListeners();
+    final next = _ffi!.readTelemetry();
+    _telemetry = next;
+    telemetryNotifier.value = next;
   }
 
   @override
   void dispose() {
+    _disposed = true;
     _telemetryTimer?.cancel();
     _nativeEventSub?.cancel();
+    _globalEqSub?.cancel();
+    _globalEqService.dispose();
+    telemetryNotifier.dispose();
     _ffi?.dispose();
     super.dispose();
   }

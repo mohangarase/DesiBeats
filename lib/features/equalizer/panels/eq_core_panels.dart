@@ -21,21 +21,115 @@ class MainEqualizerPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cfg = dsp.config;
-    final t = dsp.telemetry;
     final activePreset = dsp.findPresetById(dsp.activePresetId);
+    final globalEq = dsp.globalEqState;
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
       children: [
-        FrequencyResponseGraph(
-          responseDb: dsp.frequencyResponseDb,
-          outputSpectrum: t.outputSpectrum,
-          parametricNodes: cfg.parametricNodes,
-          showParametricNodes: cfg.parametricEqEnabled,
-          bypassed: dsp.isGlobalBypass,
-          height: 170,
+        ValueListenableBuilder<DspTelemetrySnapshot>(
+          valueListenable: dsp.telemetryNotifier,
+          builder: (_, t, _) => FrequencyResponseGraph(
+            responseDb: dsp.frequencyResponseDb,
+            outputSpectrum: t.outputSpectrum,
+            parametricNodes: cfg.parametricNodes,
+            showParametricNodes: cfg.parametricEqEnabled,
+            bypassed: dsp.isGlobalBypass,
+            height: 170,
+          ),
         ),
         const SizedBox(height: 12),
+        DspSectionCard(
+          title: 'System-Wide Global Equalizer',
+          subtitle: globalEq.supported
+              ? globalEq.statusMessage
+              : 'External app EQ unavailable on this OS',
+          enabled: globalEq.supported ? globalEq.enabled : null,
+          onToggle: globalEq.supported
+              ? (v) => dsp.setGlobalEqualizerEnabled(v)
+              : null,
+          trailing: globalEq.supported
+              ? IconButton(
+                  tooltip: 'Refresh external sessions',
+                  icon: const Icon(
+                    Icons.refresh_rounded,
+                    size: 19,
+                    color: AppColors.accentSoft,
+                  ),
+                  onPressed: dsp.refreshGlobalEqualizerStatus,
+                )
+              : null,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                dsp.globalEqPlatformNote,
+                style: const TextStyle(
+                  fontSize: 11.5,
+                  color: AppColors.textSecondary,
+                ),
+              ),
+              if (globalEq.supported) ...[
+                const SizedBox(height: 6),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  value: globalEq.globalMixFallback,
+                  onChanged: dsp.setGlobalMixFallback,
+                  activeThumbColor: AppColors.accentSoft,
+                  activeTrackColor: AppColors.steelAccent,
+                  title: const Text(
+                    'Global Mix Fallback (Session 0)',
+                    style: TextStyle(fontSize: 13),
+                  ),
+                  subtitle: const Text(
+                    'Compatibility mode for players that do not broadcast an audio session ID (device dependent)',
+                    style: TextStyle(fontSize: 11),
+                  ),
+                ),
+                if (globalEq.enabled && globalEq.sessions.isNotEmpty) ...[
+                  const Divider(height: 12),
+                  const Text(
+                    'Attached External Apps',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.accentSoft,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  ...globalEq.sessions.map(
+                    (s) => Padding(
+                      padding: const EdgeInsets.only(bottom: 4),
+                      child: Row(
+                        children: [
+                          Icon(
+                            s.active
+                                ? Icons.graphic_eq_rounded
+                                : Icons.warning_amber_rounded,
+                            size: 16,
+                            color: s.active ? AppColors.success : AppColors.warning,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              '${s.appLabel} (#${s.sessionId}) • ${s.backendName}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 11.5,
+                                color: AppColors.textPrimary,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ],
+          ),
+        ),
         DspSectionCard(
           title: 'Active Preset & Gain Staging',
           subtitle: activePreset?.name ?? 'Custom',
@@ -312,11 +406,14 @@ class GraphicEqualizerPanel extends StatelessWidget {
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
       children: [
-        FrequencyResponseGraph(
-          responseDb: dsp.frequencyResponseDb,
-          outputSpectrum: dsp.telemetry.outputSpectrum,
-          bypassed: dsp.isGlobalBypass || !cfg.graphicEqEnabled,
-          height: 155,
+        ValueListenableBuilder<DspTelemetrySnapshot>(
+          valueListenable: dsp.telemetryNotifier,
+          builder: (_, t, _) => FrequencyResponseGraph(
+            responseDb: dsp.frequencyResponseDb,
+            outputSpectrum: t.outputSpectrum,
+            bypassed: dsp.isGlobalBypass || !cfg.graphicEqEnabled,
+            height: 155,
+          ),
         ),
         const SizedBox(height: 12),
         DspSectionCard(

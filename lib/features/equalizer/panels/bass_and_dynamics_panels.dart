@@ -186,7 +186,6 @@ class DynamicEqualizerPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cfg = dsp.config;
-    final gr = dsp.telemetry.dynamicBandReductionDb;
 
     void updateBand(int idx, DynamicBandConfig next) {
       final list = List<DynamicBandConfig>.from(cfg.dynamicBands);
@@ -205,7 +204,6 @@ class DynamicEqualizerPanel extends StatelessWidget {
           child: Column(
             children: List.generate(cfg.dynamicBands.length, (i) {
               final b = cfg.dynamicBands[i];
-              final curGr = i < gr.length ? gr[i] : 0.0;
               return Container(
                 margin: const EdgeInsets.only(bottom: 12),
                 padding: const EdgeInsets.all(10),
@@ -232,7 +230,15 @@ class DynamicEqualizerPanel extends StatelessWidget {
                         ),
                       ],
                     ),
-                    GainReductionMeter(label: 'Live Dynamic Gain', grDb: curGr),
+                    ValueListenableBuilder<DspTelemetrySnapshot>(
+                      valueListenable: dsp.telemetryNotifier,
+                      builder: (_, t, _) => GainReductionMeter(
+                        label: 'Live Dynamic Gain',
+                        grDb: i < t.dynamicBandReductionDb.length
+                            ? t.dynamicBandReductionDb[i]
+                            : 0.0,
+                      ),
+                    ),
                     const SizedBox(height: 8),
                     DspSliderTile(
                       label: 'Frequency',
@@ -286,7 +292,6 @@ class MultibandCompressorPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cfg = dsp.config;
-    final t = dsp.telemetry;
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
@@ -298,11 +303,18 @@ class MultibandCompressorPanel extends StatelessWidget {
           onToggle: (v) => dsp.updateConfig(cfg.copyWith(multibandEnabled: v)),
           child: Column(
             children: [
-              GainReductionMeter(label: 'Low Band GR', grDb: t.mbGainReductionLowDb),
-              const SizedBox(height: 8),
-              GainReductionMeter(label: 'Mid Band GR', grDb: t.mbGainReductionMidDb),
-              const SizedBox(height: 8),
-              GainReductionMeter(label: 'High Band GR', grDb: t.mbGainReductionHighDb),
+              ValueListenableBuilder<DspTelemetrySnapshot>(
+                valueListenable: dsp.telemetryNotifier,
+                builder: (_, t, _) => Column(
+                  children: [
+                    GainReductionMeter(label: 'Low Band GR', grDb: t.mbGainReductionLowDb),
+                    const SizedBox(height: 8),
+                    GainReductionMeter(label: 'Mid Band GR', grDb: t.mbGainReductionMidDb),
+                    const SizedBox(height: 8),
+                    GainReductionMeter(label: 'High Band GR', grDb: t.mbGainReductionHighDb),
+                  ],
+                ),
+              ),
               const SizedBox(height: 10),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
@@ -424,7 +436,6 @@ class TruePeakLimiterPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cfg = dsp.config;
-    final t = dsp.telemetry;
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
@@ -436,19 +447,26 @@ class TruePeakLimiterPanel extends StatelessWidget {
           onToggle: (v) => dsp.updateConfig(cfg.copyWith(limiterEnabled: v)),
           child: Column(
             children: [
-              GainReductionMeter(
-                label: 'Limiter Gain Reduction',
-                grDb: t.limiterGainReductionDb,
-              ),
-              const SizedBox(height: 8),
-              DbMeterRow(
-                label: 'Measured True-Peak Level',
-                dbValue: t.truePeakDb,
-                minDb: -60.0,
-                maxDb: 0.0,
-                color: t.truePeakDb > cfg.limiterCeilingDb
-                    ? AppColors.error
-                    : AppColors.success,
+              ValueListenableBuilder<DspTelemetrySnapshot>(
+                valueListenable: dsp.telemetryNotifier,
+                builder: (_, t, _) => Column(
+                  children: [
+                    GainReductionMeter(
+                      label: 'Limiter Gain Reduction',
+                      grDb: t.limiterGainReductionDb,
+                    ),
+                    const SizedBox(height: 8),
+                    DbMeterRow(
+                      label: 'Measured True-Peak Level',
+                      dbValue: t.truePeakDb,
+                      minDb: -60.0,
+                      maxDb: 0.0,
+                      color: t.truePeakDb > cfg.limiterCeilingDb
+                          ? AppColors.error
+                          : AppColors.success,
+                    ),
+                  ],
+                ),
               ),
               const SizedBox(height: 12),
               DspSliderTile(
@@ -488,11 +506,14 @@ class TruePeakLimiterPanel extends StatelessWidget {
           onToggle: (v) => dsp.updateConfig(cfg.copyWith(loudnessEnabled: v)),
           child: Column(
             children: [
-              DbMeterRow(
-                label: 'Short-Term Loudness (LUFS)',
-                dbValue: t.shortTermLufs,
-                minDb: -50.0,
-                maxDb: -4.0,
+              ValueListenableBuilder<DspTelemetrySnapshot>(
+                valueListenable: dsp.telemetryNotifier,
+                builder: (_, t, _) => DbMeterRow(
+                  label: 'Short-Term Loudness (LUFS)',
+                  dbValue: t.shortTermLufs,
+                  minDb: -50.0,
+                  maxDb: -4.0,
+                ),
               ),
               const SizedBox(height: 10),
               DspSliderTile(

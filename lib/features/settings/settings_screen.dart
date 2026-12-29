@@ -5,6 +5,7 @@ import '../../core/config/app_config.dart';
 import '../../core/config/firebase_bootstrap.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/widgets/confirm_dialog.dart';
+import '../../state/dsp_provider.dart';
 import '../../state/library_provider.dart';
 import '../../state/player_provider.dart';
 import '../../state/settings_provider.dart';
@@ -37,6 +38,7 @@ class SettingsScreen extends StatelessWidget {
     final settingsProv = context.watch<SettingsProvider>();
     final settings = settingsProv.settings;
     final library = context.watch<LibraryProvider>();
+    final dsp = context.watch<DspProvider>();
     final player = context.read<PlayerProvider>();
 
     return Scaffold(
@@ -82,6 +84,21 @@ class SettingsScreen extends StatelessWidget {
                   title: const Text('Audio loudness preference'),
                   subtitle: const Text(
                     'Maintain consistent playback levels across songs',
+                  ),
+                ),
+                const Divider(height: 1),
+                SwitchListTile(
+                  value: dsp.globalEqState.enabled,
+                  onChanged: dsp.globalEqSupported
+                      ? (v) => dsp.setGlobalEqualizerEnabled(v)
+                      : null,
+                  activeThumbColor: AppColors.accentSoft,
+                  activeTrackColor: AppColors.steelAccent,
+                  title: const Text('System-Wide Global Equalizer'),
+                  subtitle: Text(
+                    dsp.globalEqSupported
+                        ? dsp.globalEqState.statusMessage
+                        : 'External app EQ unsupported by OS sandbox',
                   ),
                 ),
                 const Divider(height: 1),

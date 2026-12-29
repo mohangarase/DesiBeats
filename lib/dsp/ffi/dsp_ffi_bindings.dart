@@ -276,7 +276,12 @@ class DspFfiBindings {
     _telemetryBuf = calloc<NativeDspTelemetry>();
     _freqInBuf = calloc<Float>(_freqPointsCount);
     _freqOutBuf = calloc<Float>(_freqPointsCount);
+    _iso31FreqBuf = calloc<Float>(31);
+    _iso31OutBuf = calloc<Float>(31);
     _initLogQueryFrequencies();
+    for (int i = 0; i < 31; i++) {
+      _iso31FreqBuf[i] = kIso31CenterFrequencies[i];
+    }
   }
 
   static const int _freqPointsCount = 64;
@@ -304,6 +309,8 @@ class DspFfiBindings {
   late final Pointer<NativeDspTelemetry> _telemetryBuf;
   late final Pointer<Float> _freqInBuf;
   late final Pointer<Float> _freqOutBuf;
+  late final Pointer<Float> _iso31FreqBuf;
+  late final Pointer<Float> _iso31OutBuf;
 
   Pointer<Void>? _handle;
   bool _ownsHandle = false;
@@ -543,6 +550,20 @@ class DspFfiBindings {
     return List<double>.generate(_freqPointsCount, (i) => _freqOutBuf[i]);
   }
 
+  /// Queries the existing C++ DSP engine for the combined 31-band ISO frequency
+  /// response (Graphic + Parametric + Headphone Calibration) excluding global stage gain.
+  List<double> computeIso31CompositeResponse(DspConfiguration config) {
+    if (!isAttached) return List<double>.from(config.graphicBandGainsDb);
+    _computeFreqResponse(_handle!, _iso31FreqBuf, _iso31OutBuf, 31);
+    final stageDb = config.globalBypass
+        ? 0.0
+        : (config.inputGainDb + config.preampDb);
+    return List<double>.generate(
+      31,
+      (i) => (_iso31OutBuf[i] - stageDb).clamp(-24.0, 24.0),
+    );
+  }
+
   void dispose() {
     if (_ownsHandle && _handle != null && _handle!.address != 0) {
       _destroy(_handle!);
@@ -552,5 +573,7 @@ class DspFfiBindings {
     calloc.free(_telemetryBuf);
     calloc.free(_freqInBuf);
     calloc.free(_freqOutBuf);
+    calloc.free(_iso31FreqBuf);
+    calloc.free(_iso31OutBuf);
   }
 }

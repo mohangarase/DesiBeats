@@ -19,12 +19,14 @@ class MainActivity : FlutterActivity() {
         private const val PLAYBACK_CHANNEL = "com.velour.music/background_playback"
         private const val LOCAL_AUDIO_CHANNEL = "com.velour.music/local_audio"
         private const val DSP_PLAYER_CHANNEL = "com.velour.music/dsp_player"
+        private const val GLOBAL_EQ_CHANNEL = "com.velour.music/global_eq"
         private const val REQ_POST_NOTIFICATIONS = 9001
         private const val REQ_AUDIO_PERMISSION = 9002
     }
 
     private var playbackChannel: MethodChannel? = null
     private var dspPlayerChannel: MethodChannel? = null
+    private var globalEqChannel: MethodChannel? = null
     private var nativeAudioEngine: NativeAudioEngine? = null
     private var pendingPermissionResult: MethodChannel.Result? = null
     private var notificationRequested = false
@@ -174,6 +176,46 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+
+        // System-Wide Global Equalizer (External Application Audio Session Control)
+        val globalChannel = MethodChannel(messenger, GLOBAL_EQ_CHANNEL)
+        globalEqChannel = globalChannel
+        GlobalEqualizerCoordinator.stateListener = { stateMap ->
+            runOnUiThread {
+                globalEqChannel?.invokeMethod("onGlobalEqStateChanged", stateMap)
+            }
+        }
+        globalChannel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "setEnabled" -> {
+                    val enabled = call.argument<Boolean>("enabled") ?: false
+                    val mixFallback = call.argument<Boolean>("globalMixFallback") ?: false
+                    if (enabled) {
+                        requestNotificationPermissionIfNeeded()
+                        GlobalEqualizerCoordinator.start(applicationContext, mixFallback)
+                    } else {
+                        GlobalEqualizerCoordinator.stop(applicationContext)
+                    }
+                    result.success(GlobalEqualizerCoordinator.statusMap())
+                }
+                "setGlobalMixFallback" -> {
+                    val mixFallback = call.argument<Boolean>("enabled") ?: false
+                    GlobalEqualizerCoordinator.setGlobalMixFallback(applicationContext, mixFallback)
+                    result.success(GlobalEqualizerCoordinator.statusMap())
+                }
+                "updateParameters" -> {
+                    val args = call.arguments as? Map<*, *>
+                    if (args != null) {
+                        @Suppress("UNCHECKED_CAST")
+                        val params = GlobalEqParameters.fromMap(args as Map<String, Any?>)
+                        GlobalEqualizerCoordinator.updateParameters(params)
+                    }
+                    result.success(null)
+                }
+                "getStatus" -> result.success(GlobalEqualizerCoordinator.statusMap())
+                else -> result.notImplemented()
+            }
+        }
     }
 
     private fun requiredAudioPermission(): String {
@@ -225,6 +267,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onDestroy() {
         MusicForegroundService.commandListener = null
+        GlobalEqualizerCoordinator.stateListener = null
         nativeAudioEngine?.destroy()
         nativeAudioEngine = null
         scannerExecutor.shutdownNow()

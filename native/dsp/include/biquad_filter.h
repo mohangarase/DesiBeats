@@ -200,6 +200,15 @@ class BiquadFilter {
 
   const BiquadCoeffs& target() const noexcept { return target_; }
 
+  bool isFlatBypassReady() const noexcept {
+    return std::abs(target_.b0 - 1.0) < 1.0e-4 &&
+           std::abs(target_.a1 - target_.b1) < 1.0e-4 &&
+           std::abs(target_.a2 - target_.b2) < 1.0e-4 &&
+           std::abs(current_.b0 - 1.0) < 1.0e-4 &&
+           std::abs(current_.a1 - current_.b1) < 1.0e-4 &&
+           std::abs(current_.a2 - current_.b2) < 1.0e-4;
+  }
+
  private:
   BiquadCoeffs current_{};
   BiquadCoeffs target_{};

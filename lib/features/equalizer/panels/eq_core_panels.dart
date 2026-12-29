@@ -6,6 +6,7 @@ import '../../../dsp/models/dsp_presets.dart';
 import '../../../state/dsp_provider.dart';
 import '../widgets/dsp_graphs.dart';
 import '../widgets/dsp_studio_widgets.dart';
+import '../widgets/hardware_eq_console.dart';
 
 /// Panel 1: Main Equalizer (Master Overview, Preamp, Interactive Curve, Quick Toggles, Pipeline Order)
 class MainEqualizerPanel extends StatelessWidget {
@@ -446,127 +447,31 @@ class GraphicEqualizerPanel extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: 10),
-              DspSliderTile(
-                label: 'Preamp',
-                valueText: '${cfg.preampDb.toStringAsFixed(1)} dB',
-                value: cfg.preampDb,
-                min: -18.0,
-                max: 12.0,
-                divisions: 60,
-                onChanged: (v) => dsp.updateConfig(cfg.copyWith(preampDb: v)),
-              ),
-              const SizedBox(height: 8),
-              SizedBox(
-                height: 270,
-                child: ListView.builder(
-                  scrollDirection: Axis.horizontal,
-                  itemCount: indices.length,
-                  itemBuilder: (_, pos) {
-                    final bandIdx = indices[pos];
-                    final freq = kIso31CenterFrequencies[bandIdx];
-                    final gain = cfg.graphicBandGainsDb[bandIdx];
-                    final filterCode = cfg.graphicBandFilterTypes[bandIdx];
-                    final filterType = DspFilterType.fromCode(filterCode);
-
-                    return Container(
-                      width: 56,
-                      margin: const EdgeInsets.only(right: 6),
-                      padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
-                      decoration: BoxDecoration(
-                        color: AppColors.oxfordBlue.withValues(alpha: 0.45),
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: AppColors.chipBorder),
-                      ),
-                      child: Column(
-                        children: [
-                          Text(
-                            '${gain >= 0 ? '+' : ''}${gain.toStringAsFixed(1)}',
-                            style: TextStyle(
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.w700,
-                              color: gain.abs() > 0.1
-                                  ? AppColors.accentBright
-                                  : AppColors.textSecondary,
-                            ),
-                          ),
-                          Expanded(
-                            child: RotatedBox(
-                              quarterTurns: 3,
-                              child: Slider(
-                                value: gain.clamp(-18.0, 18.0),
-                                min: -18.0,
-                                max: 18.0,
-                                onChanged: (v) {
-                                  final next = List<double>.from(cfg.graphicBandGainsDb);
-                                  next[bandIdx] = v;
-                                  dsp.updateConfig(cfg.copyWith(graphicBandGainsDb: next));
-                                },
-                              ),
-                            ),
-                          ),
-                          Text(
-                            formatFreqHz(freq),
-                            style: const TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w600,
-                              color: AppColors.textPrimary,
-                            ),
-                          ),
-                          const SizedBox(height: 4),
-                          PopupMenuButton<int>(
-                            tooltip: 'Filter Type: ${filterType.label}',
-                            initialValue: filterCode,
-                            onSelected: (code) {
-                              final nextTypes = List<int>.from(cfg.graphicBandFilterTypes);
-                              nextTypes[bandIdx] = code;
-                              dsp.updateConfig(
-                                  cfg.copyWith(graphicBandFilterTypes: nextTypes));
-                            },
-                            itemBuilder: (_) => const [
-                              PopupMenuItem(value: 0, child: Text('Peak')),
-                              PopupMenuItem(value: 1, child: Text('Low Shelf')),
-                              PopupMenuItem(value: 2, child: Text('High Shelf')),
-                              PopupMenuItem(value: 3, child: Text('High Pass')),
-                              PopupMenuItem(value: 4, child: Text('Low Pass')),
-                            ],
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
-                              decoration: BoxDecoration(
-                                color: AppColors.midnightNavy,
-                                borderRadius: BorderRadius.circular(6),
-                              ),
-                              child: Text(
-                                _shortFilter(filterType),
-                                style: const TextStyle(
-                                  fontSize: 9.5,
-                                  color: AppColors.accentSoft,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    );
-                  },
-                ),
+              HardwareGraphicDeck(
+                bandIndices: indices,
+                gainsDb: cfg.graphicBandGainsDb,
+                filterTypes: cfg.graphicBandFilterTypes,
+                preampDb: cfg.preampDb,
+                enabled: cfg.graphicEqEnabled && !dsp.isGlobalBypass,
+                onPreampChanged: (v) =>
+                    dsp.updateConfig(cfg.copyWith(preampDb: v)),
+                onBandChanged: (bandIdx, v) {
+                  final next = List<double>.from(cfg.graphicBandGainsDb);
+                  next[bandIdx] = v;
+                  dsp.updateConfig(cfg.copyWith(graphicBandGainsDb: next));
+                },
+                onFilterTypeChanged: (bandIdx, code) {
+                  final nextTypes = List<int>.from(cfg.graphicBandFilterTypes);
+                  nextTypes[bandIdx] = code;
+                  dsp.updateConfig(
+                      cfg.copyWith(graphicBandFilterTypes: nextTypes));
+                },
               ),
             ],
           ),
         ),
       ],
     );
-  }
-
-  static String _shortFilter(DspFilterType t) {
-    return switch (t) {
-      DspFilterType.peak => 'PK',
-      DspFilterType.lowShelf => 'LS',
-      DspFilterType.highShelf => 'HS',
-      DspFilterType.highPass => 'HP',
-      DspFilterType.lowPass => 'LP',
-      DspFilterType.notch => 'NT',
-      DspFilterType.bandPass => 'BP',
-    };
   }
 }
 

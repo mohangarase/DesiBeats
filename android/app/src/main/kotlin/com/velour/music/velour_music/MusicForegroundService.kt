@@ -42,7 +42,7 @@ class MusicForegroundService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
 
-    private var currentTitle: String = "Nocturne Music"
+    private var currentTitle: String = "DesiBeats"
     private var currentArtist: String = "Private Stream"
     private var isPlaying: Boolean = false
     private var durationMs: Long = 0L

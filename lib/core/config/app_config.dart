@@ -2,7 +2,7 @@
 class AppConfig {
   AppConfig._();
 
-  static const String appName = 'Nocturne';
+  static const String appName = 'DesiBeats';
   static const String appTagline = 'Your private local music player';
 
   static const String defaultEmail = 'demo@nocturne.app';

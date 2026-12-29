@@ -54,7 +54,7 @@ class MainActivity : FlutterActivity() {
             when (call.method) {
                 "updatePlaybackState" -> {
                     requestNotificationPermissionIfNeeded()
-                    val title = call.argument<String>("title") ?: "Nocturne Music"
+                    val title = call.argument<String>("title") ?: "DesiBeats"
                     val artist = call.argument<String>("artist") ?: "Local Music"
                     val isPlaying = call.argument<Boolean>("isPlaying") ?: false
                     val durationMs = (call.argument<Number>("durationMs") ?: 0).toLong()

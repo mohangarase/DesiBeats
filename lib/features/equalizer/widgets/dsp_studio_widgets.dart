@@ -131,8 +131,11 @@ class DspSliderTile extends StatelessWidget {
         ),
         SliderTheme(
           data: SliderTheme.of(context).copyWith(
-            trackHeight: 3.5,
-            thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
+            trackHeight: 4.5,
+            activeTrackColor: AppColors.accentBright,
+            inactiveTrackColor: AppColors.backgroundBlack,
+            thumbColor: const Color(0xFFECEFF6),
+            thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7.5),
             overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
           ),
           child: Slider(

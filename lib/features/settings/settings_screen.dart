@@ -8,74 +8,17 @@ import '../../core/widgets/confirm_dialog.dart';
 import '../../state/library_provider.dart';
 import '../../state/player_provider.dart';
 import '../../state/settings_provider.dart';
+import '../equalizer/dsp_studio_screen.dart';
 
-class SettingsScreen extends StatefulWidget {
+class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key});
-
-  @override
-  State<SettingsScreen> createState() => _SettingsScreenState();
-}
-
-class _SettingsScreenState extends State<SettingsScreen> {
-  Future<void> _editApiKey(BuildContext context, String currentKey) async {
-    final controller = TextEditingController(text: currentKey);
-    final saved = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('YouTube Data API v3 Key'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Optional override for fetching full track durations and snippet metadata via YouTube Data API v3.',
-              style: Theme.of(ctx).textTheme.bodySmall,
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: controller,
-              decoration: const InputDecoration(
-                labelText: 'API Key',
-                hintText: 'AIzaSy...',
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            onPressed: () => Navigator.of(ctx).pop(controller.text.trim()),
-            child: const Text('Save'),
-          ),
-        ],
-      ),
-    );
-    controller.dispose();
-
-    if (saved != null && context.mounted) {
-      await context.read<SettingsProvider>().setCustomYoutubeApiKey(saved);
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              saved.isEmpty
-                  ? 'Cleared custom YouTube Data API key'
-                  : 'Saved YouTube Data API key',
-            ),
-          ),
-        );
-      }
-    }
-  }
 
   Future<void> _clearRecents(BuildContext context) async {
     final confirmed = await showConfirmDialog(
       context,
       title: 'Clear recently played?',
-      message: 'This clears your listening history without deleting any saved songs.',
+      message:
+          'This clears your listening history without touching your audio files.',
       confirmLabel: 'Clear History',
       destructive: true,
     );
@@ -93,6 +36,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Widget build(BuildContext context) {
     final settingsProv = context.watch<SettingsProvider>();
     final settings = settingsProv.settings;
+    final library = context.watch<LibraryProvider>();
     final player = context.read<PlayerProvider>();
 
     return Scaffold(
@@ -100,7 +44,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
         children: [
-          _SectionLabel('Playback'),
+          const _SectionLabel('Playback'),
           Card(
             color: AppColors.backgroundDarkGrey,
             child: Column(
@@ -126,7 +70,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   activeTrackColor: AppColors.steelAccent,
                   title: const Text('Smooth track transitions'),
                   subtitle: const Text(
-                    'Pre-buffer track metadata transitions between songs',
+                    'Pre-load local audio transitions between tracks',
                   ),
                 ),
                 const Divider(height: 1),
@@ -137,44 +81,72 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   activeTrackColor: AppColors.steelAccent,
                   title: const Text('Audio loudness preference'),
                   subtitle: const Text(
-                    'Prefer consistent playback levels across tracks',
+                    'Maintain consistent playback levels across songs',
                   ),
                 ),
                 const Divider(height: 1),
-                SwitchListTile(
-                  value: settings.dataSaverThumbnails,
-                  onChanged: settingsProv.setDataSaverThumbnails,
-                  activeThumbColor: AppColors.accentSoft,
-                  activeTrackColor: AppColors.steelAccent,
-                  title: const Text('Artwork data saver'),
-                  subtitle: const Text(
-                    'Use lighter thumbnail caches on metered connections',
+                ListTile(
+                  leading: const Icon(
+                    Icons.equalizer_rounded,
+                    color: AppColors.accentBright,
                   ),
+                  title: const Text('DesiBeats DSP Audio Engine'),
+                  subtitle: const Text(
+                    '31-band EQ, Parametric EQ, Ultra Bass, Multiband Comp & Limiter',
+                  ),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => DspStudioScreen.open(context),
                 ),
               ],
             ),
           ),
 
           const SizedBox(height: 22),
-          _SectionLabel('YouTube Data API v3 & Cloud Sync'),
+          const _SectionLabel('Local Storage & Scanner'),
           Card(
             color: AppColors.backgroundDarkGrey,
             child: Column(
               children: [
+                SwitchListTile(
+                  value: settings.filterShortClips,
+                  onChanged: (v) async {
+                    await settingsProv.setFilterShortClips(v);
+                    library.setFilterShortClips(v);
+                    await library.scanDeviceMusic();
+                  },
+                  activeThumbColor: AppColors.accentSoft,
+                  activeTrackColor: AppColors.steelAccent,
+                  title: const Text('Ignore short clips (< 5s)'),
+                  subtitle: const Text(
+                    'Skip short notification tones and voice blips during scan',
+                  ),
+                ),
+                const Divider(height: 1),
                 ListTile(
                   leading: const Icon(
-                    Icons.key_rounded,
+                    Icons.refresh_rounded,
                     color: AppColors.accentSoft,
                   ),
-                  title: const Text('YouTube Data API v3 Key'),
+                  title: const Text('Rescan device music'),
                   subtitle: Text(
-                    settingsProv.hasYoutubeApiKey
-                        ? 'Configured (${settings.customYoutubeApiKey.isNotEmpty ? 'Custom Key' : 'Environment Key'})'
-                        : 'Using oEmbed fallback • Tap to add Data API v3 key',
+                    '${library.songs.length} songs across ${library.folders.length} folders',
                   ),
-                  trailing: const Icon(Icons.edit_outlined, size: 18),
-                  onTap: () =>
-                      _editApiKey(context, settings.customYoutubeApiKey),
+                  trailing: library.isScanning
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.chevron_right_rounded),
+                  onTap: library.isScanning
+                      ? null
+                      : () async {
+                          if (library.hasPermission) {
+                            await library.scanDeviceMusic();
+                          } else {
+                            await library.requestPermissionAndScan();
+                          }
+                        },
                 ),
                 const Divider(height: 1),
                 ListTile(
@@ -184,10 +156,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         : Icons.storage_outlined,
                     color: AppColors.accentSoft,
                   ),
-                  title: const Text('Backend Storage Status'),
+                  title: const Text('Account Sync Status'),
                   subtitle: Text(
                     FirebaseBootstrap.statusMessage ??
-                        'Checking Firebase status...',
+                        'Private Device Vault',
                   ),
                 ),
               ],
@@ -195,7 +167,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
 
           const SizedBox(height: 22),
-          _SectionLabel('Privacy & History'),
+          const _SectionLabel('Privacy & History'),
           Card(
             color: AppColors.backgroundDarkGrey,
             child: Column(
@@ -206,7 +178,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     color: AppColors.warning,
                   ),
                   title: const Text('Clear recently played'),
-                  subtitle: const Text('Reset listening history on your account'),
+                  subtitle: const Text(
+                    'Reset listening history without deleting audio files',
+                  ),
                   onTap: () => _clearRecents(context),
                 ),
               ],
@@ -214,21 +188,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
 
           const SizedBox(height: 22),
-          _SectionLabel('About ${AppConfig.appName}'),
-          Card(
+          const _SectionLabel('About ${AppConfig.appName}'),
+          const Card(
             color: AppColors.backgroundDarkGrey,
-            child: const Padding(
+            child: Padding(
               padding: EdgeInsets.all(16),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'Music-Only Streaming Policy',
+                    'Local Music-Only Player',
                     style: TextStyle(fontWeight: FontWeight.w700),
                   ),
                   SizedBox(height: 6),
                   Text(
-                    'Nocturne uses YouTube Data API v3 for track metadata and the official YouTube embedded player for compliant playback. No audio extraction, downloading, or video browsing feeds are included.',
+                    'Nocturne plays audio files stored locally on your device across All Songs and Folders, with background lock-screen controls, personal playlists, and favourites.',
                     style: TextStyle(
                       color: AppColors.textSecondary,
                       fontSize: 12.5,

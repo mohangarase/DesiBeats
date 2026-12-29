@@ -1,4 +1,7 @@
+import 'dart:io';
+
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../theme/app_colors.dart';
@@ -21,24 +24,41 @@ class ArtworkImage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final url = imageUrl?.trim() ?? '';
+    final path = imageUrl?.trim() ?? '';
     return ClipRRect(
       borderRadius: BorderRadius.circular(borderRadius),
       child: SizedBox(
         width: size,
         height: size,
-        child: url.isEmpty
-            ? _PlaceholderArt(size: size, icon: fallbackIcon)
-            : CachedNetworkImage(
-                imageUrl: url,
-                fit: fit,
-                placeholder: (_, _) =>
-                    _PlaceholderArt(size: size, icon: fallbackIcon),
-                errorWidget: (_, _, _) =>
-                    _PlaceholderArt(size: size, icon: fallbackIcon),
-              ),
+        child: _buildContent(path),
       ),
     );
+  }
+
+  Widget _buildContent(String path) {
+    if (path.isEmpty) {
+      return _PlaceholderArt(size: size, icon: fallbackIcon);
+    }
+    if (path.startsWith('http://') || path.startsWith('https://')) {
+      return CachedNetworkImage(
+        imageUrl: path,
+        fit: fit,
+        placeholder: (_, _) => _PlaceholderArt(size: size, icon: fallbackIcon),
+        errorWidget: (_, _, _) => _PlaceholderArt(size: size, icon: fallbackIcon),
+      );
+    }
+    if (!kIsWeb) {
+      final file = File(path);
+      if (file.existsSync()) {
+        return Image.file(
+          file,
+          fit: fit,
+          errorBuilder: (_, _, _) =>
+              _PlaceholderArt(size: size, icon: fallbackIcon),
+        );
+      }
+    }
+    return _PlaceholderArt(size: size, icon: fallbackIcon);
   }
 }
 

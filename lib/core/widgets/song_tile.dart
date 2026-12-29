@@ -59,7 +59,7 @@ class SongTile extends StatelessWidget {
               alignment: Alignment.center,
               children: [
                 ArtworkImage(
-                  imageUrl: song.thumbnailUrl,
+                  imageUrl: song.artworkPath,
                   size: 52,
                   borderRadius: 8,
                 ),

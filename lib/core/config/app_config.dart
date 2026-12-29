@@ -1,21 +1,15 @@
-/// Compile-time and runtime configuration for external APIs.
+/// Compile-time and runtime configuration.
 class AppConfig {
   AppConfig._();
 
   static const String appName = 'Nocturne';
-  static const String appTagline = 'Your private music sanctuary';
+  static const String appTagline = 'Your private local music player';
 
-  // Default test account credentials pre-filled on Login for quick testing
   static const String defaultEmail = 'demo@nocturne.app';
   static const String defaultPassword = 'Nocturne@123';
-  static const String defaultDisplayName = 'Demo Listener';
+  static const String defaultDisplayName = 'Music Listener';
 
-  /// YouTube Data API v3 key supplied via `--dart-define=YOUTUBE_API_KEY=...`.
-  static const String youtubeApiKeyFromEnv = String.fromEnvironment(
-    'YOUTUBE_API_KEY',
-  );
-
-  /// Optional Firebase Web/Custom options via `--dart-define`.
+  /// Optional Firebase options via `--dart-define`.
   static const String firebaseApiKey = String.fromEnvironment(
     'FIREBASE_API_KEY',
   );

@@ -46,7 +46,7 @@ class _PlaylistPickerSheet extends StatelessWidget {
             const SizedBox(height: 16),
             Row(
               children: [
-                ArtworkImage(imageUrl: song.thumbnailUrl, size: 46),
+                ArtworkImage(imageUrl: song.artworkPath, size: 46),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Column(
@@ -248,7 +248,7 @@ class _TrackOptionsSheet extends StatelessWidget {
             const SizedBox(height: 14),
             Row(
               children: [
-                ArtworkImage(imageUrl: song.thumbnailUrl, size: 52),
+                ArtworkImage(imageUrl: song.artworkPath, size: 52),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Column(
@@ -351,12 +351,27 @@ class _TrackOptionsSheet extends StatelessWidget {
                 },
               ),
             ListTile(
+              leading: const Icon(Icons.folder_open_rounded),
+              title: Text('Play folder "${song.folderName}"'),
+              onTap: () {
+                final folder = library.findFolderByPath(song.folderPath);
+                Navigator.of(context).pop();
+                if (folder != null && folder.songs.isNotEmpty) {
+                  player.playSong(
+                    song,
+                    queue: folder.songs,
+                    sourceLabel: folder.folderName,
+                  );
+                }
+              },
+            ),
+            ListTile(
               leading: const Icon(
-                Icons.delete_outline_rounded,
+                Icons.visibility_off_outlined,
                 color: AppColors.error,
               ),
               title: const Text(
-                'Remove from personal library',
+                'Hide from library',
                 style: TextStyle(color: AppColors.error),
               ),
               onTap: () async {
@@ -366,7 +381,7 @@ class _TrackOptionsSheet extends StatelessWidget {
                 if (context.mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(
                     const SnackBar(
-                      content: Text('Removed from your personal library'),
+                      content: Text('Track hidden from library (rescan to restore)'),
                     ),
                   );
                 }

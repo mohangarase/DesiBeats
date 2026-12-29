@@ -7,8 +7,7 @@ abstract class LibraryRepository {
   Stream<List<Playlist>> watchPlaylists(String userId);
   Stream<List<RecentPlay>> watchRecentlyPlayed(String userId);
 
-  Future<bool> hasSongWithVideoId(String userId, String youtubeVideoId);
-  Future<Song> addSong(String userId, Song song);
+  Future<void> replaceScannedSongs(String userId, List<Song> scannedSongs);
   Future<void> removeSong(String userId, String songId);
   Future<void> toggleFavourite(String userId, String songId, bool isFavourite);
 
@@ -29,4 +28,5 @@ abstract class LibraryRepository {
 
   Future<void> recordRecentPlay(String userId, String songId);
   Future<void> clearRecentlyPlayed(String userId);
+  Future<void> clearUserLibrary(String userId);
 }

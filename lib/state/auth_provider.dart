@@ -103,6 +103,21 @@ class AuthProvider extends ChangeNotifier {
     }
   }
 
+  Future<bool> deleteAccount() async {
+    _setLoading(true);
+    try {
+      await _repository.deleteAccount();
+      _user = null;
+      _errorMessage = null;
+      return true;
+    } catch (e) {
+      _errorMessage = _friendlyAuthError(e);
+      return false;
+    } finally {
+      _setLoading(false);
+    }
+  }
+
   void _setLoading(bool value) {
     _isLoading = value;
     notifyListeners();
@@ -123,6 +138,8 @@ class AuthProvider extends ChangeNotifier {
           return 'Choose a stronger password (at least 6 characters).';
         case 'invalid-email':
           return 'Please enter a valid email address.';
+        case 'requires-recent-login':
+          return 'Please sign out and sign back in before deleting your account.';
         case 'network-request-failed':
           return 'Network error. Check your connection and try again.';
         default:

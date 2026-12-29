@@ -1,19 +1,14 @@
 import 'dart:async';
-import 'dart:convert';
-
-import 'package:crypto/crypto.dart';
 
 import '../../core/config/app_config.dart';
 import '../../domain/entities/app_user.dart';
 import '../../domain/repositories/auth_repository.dart';
 import '../services/local_storage_service.dart';
 
-/// Isolated per-user local auth repository used when Firebase config files
-/// are not yet attached to the build. Passwords are SHA-256 salted locally.
+/// Device-local listener profile repository (no login gate required).
 class LocalAuthRepository implements AuthRepository {
   LocalAuthRepository(this._storage) {
-    _ensureDefaultAccount();
-    _restoreSession();
+    _loadOrCreateProfile();
   }
 
   final LocalStorageService _storage;
@@ -21,61 +16,20 @@ class LocalAuthRepository implements AuthRepository {
       StreamController<AppUser?>.broadcast();
   AppUser? _currentUser;
 
-  static const String _accountsKey = 'nocturne_local_accounts_v1';
-  static const String _sessionUidKey = 'nocturne_local_session_uid_v1';
+  static const String _profileNameKey = 'nocturne_local_profile_name_v1';
+  static const String _deviceUid = 'device_local_user';
 
-  static String uidForEmail(String email) {
-    final normalized = email.trim().toLowerCase();
-    return 'local_${sha256.convert(utf8.encode(normalized)).toString().substring(0, 16)}';
-  }
-
-  void _ensureDefaultAccount() {
-    final normalized = AppConfig.defaultEmail.trim().toLowerCase();
-    final accounts = _loadAccounts();
-    if (accounts.containsKey(normalized)) return;
-
-    final uid = uidForEmail(normalized);
-    final user = AppUser(
-      uid: uid,
-      email: normalized,
-      displayName: AppConfig.defaultDisplayName,
+  void _loadOrCreateProfile() {
+    final savedName = _storage.getString(_profileNameKey)?.trim();
+    _currentUser = AppUser(
+      uid: _deviceUid,
+      email: 'Offline Local Library',
+      displayName: (savedName != null && savedName.isNotEmpty)
+          ? savedName
+          : AppConfig.defaultDisplayName,
       createdAt: DateTime.now(),
     );
-    accounts[normalized] = {
-      ...user.toMap(),
-      'passwordHash': _hashPassword(AppConfig.defaultPassword, normalized),
-    };
-    _saveAccounts(accounts);
   }
-
-  void _restoreSession() {
-    final uid = _storage.getString(_sessionUidKey);
-    if (uid == null) return;
-    final accounts = _loadAccounts();
-    final match = accounts.values.where((a) => a['uid'] == uid).firstOrNull;
-    if (match != null) {
-      _currentUser = AppUser.fromMap(match);
-    }
-  }
-
-  Map<String, Map<String, dynamic>> _loadAccounts() {
-    final raw = _storage.getString(_accountsKey);
-    if (raw == null || raw.isEmpty) return {};
-    try {
-      final decoded = jsonDecode(raw) as Map<String, dynamic>;
-      return decoded.map(
-        (key, value) => MapEntry(key, Map<String, dynamic>.from(value as Map)),
-      );
-    } catch (_) {
-      return {};
-    }
-  }
-
-  Future<void> _saveAccounts(Map<String, Map<String, dynamic>> accounts) =>
-      _storage.setString(_accountsKey, jsonEncode(accounts));
-
-  String _hashPassword(String password, String email) =>
-      sha256.convert(utf8.encode('nocturne:$email:$password')).toString();
 
   @override
   AppUser? get currentUser => _currentUser;
@@ -91,20 +45,9 @@ class LocalAuthRepository implements AuthRepository {
     required String email,
     required String password,
   }) async {
-    final normalized = email.trim().toLowerCase();
-    final accounts = _loadAccounts();
-    final record = accounts[normalized];
-    if (record == null) {
-      throw const LocalAuthException('No account found for this email.');
-    }
-    if (record['passwordHash'] != _hashPassword(password, normalized)) {
-      throw const LocalAuthException('Incorrect password. Please try again.');
-    }
-    final user = AppUser.fromMap(record);
-    _currentUser = user;
-    await _storage.setString(_sessionUidKey, user.uid);
-    _controller.add(user);
-    return user;
+    _loadOrCreateProfile();
+    _controller.add(_currentUser);
+    return _currentUser!;
   }
 
   @override
@@ -113,55 +56,34 @@ class LocalAuthRepository implements AuthRepository {
     required String password,
     required String displayName,
   }) async {
-    final normalized = email.trim().toLowerCase();
-    final accounts = _loadAccounts();
-    if (accounts.containsKey(normalized)) {
-      throw const LocalAuthException(
-        'An account already exists with this email.',
-      );
-    }
-    final uid = uidForEmail(normalized);
-    final user = AppUser(
-      uid: uid,
-      email: normalized,
-      displayName: displayName.trim(),
-      createdAt: DateTime.now(),
-    );
-    accounts[normalized] = {
-      ...user.toMap(),
-      'passwordHash': _hashPassword(password, normalized),
-    };
-    await _saveAccounts(accounts);
-    _currentUser = user;
-    await _storage.setString(_sessionUidKey, user.uid);
-    _controller.add(user);
-    return user;
+    await updateDisplayName(displayName);
+    return _currentUser!;
   }
 
   @override
   Future<void> signOut() async {
-    _currentUser = null;
-    await _storage.remove(_sessionUidKey);
-    _controller.add(null);
+    // No login gate; keep local profile active.
   }
 
   @override
   Future<void> updateDisplayName(String displayName) async {
+    final trimmed = displayName.trim();
+    if (trimmed.isEmpty) return;
+    await _storage.setString(_profileNameKey, trimmed);
     final current = _currentUser;
-    if (current == null) return;
-    final accounts = _loadAccounts();
-    final key = current.email.toLowerCase();
-    final existing = accounts[key];
-    if (existing != null) {
-      existing['displayName'] = displayName.trim();
-      await _saveAccounts(accounts);
-    }
     _currentUser = AppUser(
-      uid: current.uid,
-      email: current.email,
-      displayName: displayName.trim(),
-      createdAt: current.createdAt,
+      uid: current?.uid ?? _deviceUid,
+      email: current?.email ?? 'Offline Local Library',
+      displayName: trimmed,
+      createdAt: current?.createdAt ?? DateTime.now(),
     );
+    _controller.add(_currentUser);
+  }
+
+  @override
+  Future<void> deleteAccount() async {
+    await _storage.remove(_profileNameKey);
+    _loadOrCreateProfile();
     _controller.add(_currentUser);
   }
 }

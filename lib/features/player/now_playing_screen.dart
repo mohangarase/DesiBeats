@@ -1,13 +1,14 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/theme/app_colors.dart';
 import '../../core/utils/duration_formatter.dart';
 import '../../core/widgets/artwork_image.dart';
 import '../../core/widgets/track_options_sheet.dart';
+import '../../domain/entities/song.dart';
 import '../../state/library_provider.dart';
 import '../../state/player_provider.dart';
+import '../equalizer/dsp_studio_screen.dart';
 import 'queue_sheet.dart';
 
 class NowPlayingScreen extends StatefulWidget {
@@ -39,6 +40,32 @@ class NowPlayingScreen extends StatefulWidget {
 
 class _NowPlayingScreenState extends State<NowPlayingScreen> {
   double? _dragSeconds;
+
+  void _showSongInfo(BuildContext context, Song song) {
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Track Info'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _InfoRow('Title', song.title),
+            _InfoRow('Artist', song.artist),
+            _InfoRow('Album', song.album),
+            _InfoRow('Folder', song.folderName),
+            if (song.filePath.isNotEmpty) _InfoRow('Path', song.filePath),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -76,7 +103,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
             padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
             child: Column(
               children: [
-                // Top Spotify-style header
+                // Top Header
                 Row(
                   children: [
                     IconButton(
@@ -90,7 +117,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                       child: Column(
                         children: [
                           Text(
-                            'PLAYING FROM PERSONAL LIBRARY',
+                            'PLAYING FROM',
                             style: Theme.of(context).textTheme.bodySmall?.copyWith(
                               color: AppColors.accentSoft,
                               letterSpacing: 1.0,
@@ -100,7 +127,9 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            'Music Only • Private Stream',
+                            player.activeSourceLabel,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                             style: Theme.of(context).textTheme.labelMedium?.copyWith(
                               color: AppColors.textPrimary,
                             ),
@@ -115,7 +144,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                   ],
                 ),
                 const Spacer(),
-                // Large rounded album artwork with smooth playing scale animation
+                // Large album artwork
                 AnimatedScale(
                   scale: player.isPlaying ? 1.0 : 0.93,
                   duration: const Duration(milliseconds: 350),
@@ -135,7 +164,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                       builder: (_, constraints) {
                         final artSize = (constraints.maxWidth).clamp(220.0, 340.0);
                         return ArtworkImage(
-                          imageUrl: liveSong.thumbnailUrl,
+                          imageUrl: liveSong.artworkPath,
                           size: artSize,
                           borderRadius: 18,
                         );
@@ -144,7 +173,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                   ),
                 ),
                 const SizedBox(height: 16),
-                // Compliant YouTube Embedded Player attribution badge
+                // Folder / Local Audio badge
                 Container(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 12,
@@ -159,17 +188,19 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       const Icon(
-                        Icons.headphones_rounded,
+                        Icons.folder_outlined,
                         size: 14,
                         color: AppColors.accentBright,
                       ),
                       const SizedBox(width: 6),
-                      Text(
-                        player.hasEmbeddedPlayer
-                            ? 'YouTube Embedded Audio Stream'
-                            : 'Preview Playback Mode',
-                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          color: AppColors.accentSoft,
+                      Flexible(
+                        child: Text(
+                          'Local Audio • ${liveSong.folderName}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            color: AppColors.accentSoft,
+                          ),
                         ),
                       ),
                     ],
@@ -214,7 +245,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                           ),
                           const SizedBox(height: 4),
                           Text(
-                            liveSong.artist,
+                            '${liveSong.artist} • ${liveSong.album}',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: Theme.of(context).textTheme.bodyLarge?.copyWith(
@@ -340,7 +371,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                   ],
                 ),
                 const SizedBox(height: 14),
-                // Bottom Utility Bar (Playlist, Queue, Copy Link)
+                // Bottom Utility Bar (Playlist, Track Info, Queue)
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
@@ -354,21 +385,21 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                       ),
                     ),
                     IconButton(
-                      onPressed: () async {
-                        await Clipboard.setData(
-                          ClipboardData(text: liveSong.sourceUrl),
-                        );
-                        if (context.mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text('Music link copied to clipboard'),
-                            ),
-                          );
-                        }
-                      },
-                      tooltip: 'Copy music link',
+                      key: const ValueKey('open_dsp_studio_now_playing'),
+                      onPressed: () => DspStudioScreen.open(context),
+                      tooltip: 'DesiBeats DSP Equalizer',
+                      icon: Icon(
+                        Icons.equalizer_rounded,
+                        color: player.isCustomDspActive
+                            ? AppColors.accentBright
+                            : AppColors.textSecondary,
+                      ),
+                    ),
+                    IconButton(
+                      onPressed: () => _showSongInfo(context, liveSong),
+                      tooltip: 'Track details',
                       icon: const Icon(
-                        Icons.share_outlined,
+                        Icons.info_outline_rounded,
                         color: AppColors.textSecondary,
                       ),
                     ),
@@ -387,6 +418,37 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _InfoRow extends StatelessWidget {
+  const _InfoRow(this.label, this.value);
+
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            label,
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+              color: AppColors.accentSoft,
+            ),
+          ),
+          Text(
+            value,
+            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+              color: AppColors.textPrimary,
+            ),
+          ),
+        ],
       ),
     );
   }

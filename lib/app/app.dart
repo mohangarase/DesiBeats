@@ -2,20 +2,18 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../core/config/app_config.dart';
-import '../core/config/firebase_bootstrap.dart';
 import '../core/theme/app_theme.dart';
-import '../data/repositories/firebase_auth_repository.dart';
-import '../data/repositories/firestore_library_repository.dart';
 import '../data/repositories/local_auth_repository.dart';
 import '../data/repositories/local_library_repository.dart';
+import '../data/services/local_audio_service.dart';
 import '../data/services/local_storage_service.dart';
-import '../data/services/youtube_metadata_service.dart';
+import '../data/services/native_dsp_player_service.dart';
 import '../domain/repositories/auth_repository.dart';
 import '../domain/repositories/library_repository.dart';
-import '../features/auth/login_signup_screen.dart';
 import '../features/shell/main_shell.dart';
 import '../features/splash/splash_screen.dart';
 import '../state/auth_provider.dart';
+import '../state/dsp_provider.dart';
 import '../state/library_provider.dart';
 import '../state/player_provider.dart';
 import '../state/settings_provider.dart';
@@ -26,52 +24,56 @@ class NocturneMusicApp extends StatelessWidget {
     required this.localStorage,
     this.authRepositoryOverride,
     this.libraryRepositoryOverride,
-    this.metadataServiceOverride,
+    this.localAudioServiceOverride,
     this.skipSplashDelay = false,
   });
 
   final LocalStorageService localStorage;
   final AuthRepository? authRepositoryOverride;
   final LibraryRepository? libraryRepositoryOverride;
-  final YouTubeMetadataService? metadataServiceOverride;
+  final LocalAudioService? localAudioServiceOverride;
   final bool skipSplashDelay;
 
   @override
   Widget build(BuildContext context) {
-    final AuthRepository authRepo = authRepositoryOverride ??
-        (FirebaseBootstrap.isFirebaseAvailable
-            ? FirebaseAuthRepository()
-            : LocalAuthRepository(localStorage));
-
-    final LibraryRepository libraryRepo = libraryRepositoryOverride ??
-        (FirebaseBootstrap.isFirebaseAvailable
-            ? FirestoreLibraryRepository()
-            : LocalLibraryRepository(localStorage));
-
-    final metadataService = metadataServiceOverride ?? YouTubeMetadataService();
+    final AuthRepository authRepo =
+        authRepositoryOverride ?? LocalAuthRepository(localStorage);
+    final LibraryRepository libraryRepo =
+        libraryRepositoryOverride ?? LocalLibraryRepository(localStorage);
+    final localAudioService = localAudioServiceOverride ?? LocalAudioService();
+    final nativeDspPlayerService = NativeDspPlayerService();
 
     return MultiProvider(
       providers: [
         ChangeNotifierProvider<SettingsProvider>(
           create: (_) => SettingsProvider(localStorage),
         ),
+        ChangeNotifierProvider<DspProvider>(
+          create: (_) => DspProvider(
+            storage: localStorage,
+            nativePlayerService: nativeDspPlayerService,
+          ),
+        ),
         ChangeNotifierProvider<AuthProvider>(
           create: (_) => AuthProvider(authRepo),
         ),
-        ChangeNotifierProxyProvider<AuthProvider, LibraryProvider>(
+        ChangeNotifierProxyProvider2<AuthProvider, SettingsProvider,
+            LibraryProvider>(
           create: (_) => LibraryProvider(
             repository: libraryRepo,
-            metadataService: metadataService,
+            localAudioService: localAudioService,
           ),
-          update: (_, auth, library) {
+          update: (_, auth, settings, library) {
             final lib = library!;
-            lib.bindUser(auth.user?.uid);
+            lib.setFilterShortClips(settings.settings.filterShortClips);
+            lib.bindUser(auth.user?.uid ?? 'device_local_user');
             return lib;
           },
         ),
         ChangeNotifierProxyProvider2<LibraryProvider, SettingsProvider,
             PlayerProvider>(
           create: (ctx) => PlayerProvider(
+            nativePlayerService: nativeDspPlayerService,
             onTrackStarted: (songId) {
               ctx.read<LibraryProvider>().recordRecentPlay(songId);
             },
@@ -108,8 +110,6 @@ class _AppEntryGateState extends State<_AppEntryGate> {
 
   @override
   Widget build(BuildContext context) {
-    final auth = context.watch<AuthProvider>();
-
     if (!_splashComplete) {
       return SplashScreen(
         onFinished: () {
@@ -118,15 +118,6 @@ class _AppEntryGateState extends State<_AppEntryGate> {
       );
     }
 
-    if (!auth.isInitialized && auth.user == null) {
-      return const SplashScreen();
-    }
-
-    return AnimatedSwitcher(
-      duration: const Duration(milliseconds: 300),
-      child: auth.isAuthenticated
-          ? const MainShell(key: ValueKey('main_shell'))
-          : const LoginSignupScreen(key: ValueKey('login_signup')),
-    );
+    return const MainShell();
   }
 }

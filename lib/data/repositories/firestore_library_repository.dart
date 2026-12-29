@@ -6,8 +6,8 @@ import '../../domain/entities/recent_play.dart';
 import '../../domain/entities/song.dart';
 import '../../domain/repositories/library_repository.dart';
 
-/// Strict per-user Firestore repository storing all collections under
-/// `users/{userId}/...` so every user's music library and playlists stay private.
+/// Strict per-user Firestore repository storing all metadata & playlists under
+/// `users/{userId}/...` so each user's playlists, favourites, and recents remain private.
 class FirestoreLibraryRepository implements LibraryRepository {
   FirestoreLibraryRepository({FirebaseFirestore? firestore})
       : _firestore = firestore ?? FirebaseFirestore.instance;
@@ -30,7 +30,7 @@ class FirestoreLibraryRepository implements LibraryRepository {
   @override
   Stream<List<Song>> watchSongs(String userId) {
     return _songsCol(userId)
-        .orderBy('addedAt', descending: true)
+        .orderBy('title')
         .snapshots()
         .map(
           (snap) => snap.docs
@@ -64,24 +64,31 @@ class FirestoreLibraryRepository implements LibraryRepository {
   }
 
   @override
-  Future<bool> hasSongWithVideoId(String userId, String youtubeVideoId) async {
-    final doc = await _songsCol(userId).doc(youtubeVideoId).get();
-    return doc.exists;
-  }
+  Future<void> replaceScannedSongs(
+    String userId,
+    List<Song> scannedSongs,
+  ) async {
+    final existingSnap = await _songsCol(userId).get();
+    final existingFavs = <String, bool>{
+      for (final doc in existingSnap.docs)
+        doc.id: (doc.data()['isFavourite'] as bool?) ?? false,
+    };
+    final scannedIds = {for (final s in scannedSongs) s.id};
 
-  @override
-  Future<Song> addSong(String userId, Song song) async {
-    final songId = song.youtubeVideoId;
-    final ref = _songsCol(userId).doc(songId);
-    final existing = await ref.get();
-    if (existing.exists) {
-      throw const DuplicateSongException(
-        'This song is already in your personal library.',
-      );
+    final batch = _firestore.batch();
+    for (final doc in existingSnap.docs) {
+      if (!scannedIds.contains(doc.id)) {
+        batch.delete(doc.reference);
+      }
     }
-    final saved = song.copyWith(id: songId, userId: userId);
-    await ref.set(saved.toMap());
-    return saved;
+    for (final song in scannedSongs) {
+      final merged = song.copyWith(
+        userId: userId,
+        isFavourite: existingFavs[song.id] ?? song.isFavourite,
+      );
+      batch.set(_songsCol(userId).doc(song.id), merged.toMap());
+    }
+    await batch.commit();
   }
 
   @override
@@ -191,12 +198,19 @@ class FirestoreLibraryRepository implements LibraryRepository {
     }
     await batch.commit();
   }
-}
-
-class DuplicateSongException implements Exception {
-  const DuplicateSongException(this.message);
-  final String message;
 
   @override
-  String toString() => message;
+  Future<void> clearUserLibrary(String userId) async {
+    final batch = _firestore.batch();
+    for (final doc in (await _songsCol(userId).get()).docs) {
+      batch.delete(doc.reference);
+    }
+    for (final doc in (await _playlistsCol(userId).get()).docs) {
+      batch.delete(doc.reference);
+    }
+    for (final doc in (await _recentsCol(userId).get()).docs) {
+      batch.delete(doc.reference);
+    }
+    await batch.commit();
+  }
 }

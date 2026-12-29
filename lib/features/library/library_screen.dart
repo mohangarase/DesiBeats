@@ -7,23 +7,25 @@ import '../../core/widgets/artwork_image.dart';
 import '../../core/widgets/empty_state_view.dart';
 import '../../core/widgets/song_tile.dart';
 import '../../core/widgets/track_options_sheet.dart';
+import '../../domain/entities/music_folder.dart';
 import '../../domain/entities/playlist.dart';
 import '../../domain/entities/song.dart';
 import '../../state/auth_provider.dart';
 import '../../state/library_provider.dart';
 import '../../state/player_provider.dart';
 import '../favourites/favourites_screen.dart';
+import '../folders/folder_details_screen.dart';
 import '../playlist/playlist_details_screen.dart';
 import '../profile/profile_screen.dart';
 
-enum _LibraryFilter { all, playlists, songs }
+enum _LibraryFilter { all, folders, playlists, songs }
 
-enum _LibrarySort { recent, alphabetical }
+enum _LibrarySort { alphabetical, recent }
 
 class LibraryScreen extends StatefulWidget {
-  const LibraryScreen({super.key, required this.onNavigateToAddMusic});
+  const LibraryScreen({super.key, required this.onNavigateToFolders});
 
-  final VoidCallback onNavigateToAddMusic;
+  final VoidCallback onNavigateToFolders;
 
   @override
   State<LibraryScreen> createState() => _LibraryScreenState();
@@ -31,7 +33,7 @@ class LibraryScreen extends StatefulWidget {
 
 class _LibraryScreenState extends State<LibraryScreen> {
   _LibraryFilter _filter = _LibraryFilter.all;
-  _LibrarySort _sort = _LibrarySort.recent;
+  _LibrarySort _sort = _LibrarySort.alphabetical;
   bool _gridMode = false;
 
   Future<void> _showCreatePlaylistDialog() async {
@@ -62,7 +64,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                 controller: descController,
                 decoration: const InputDecoration(
                   labelText: 'Description (optional)',
-                  hintText: 'Ambient & instrumental favourites',
+                  hintText: 'My favourite offline tracks',
                 ),
               ),
             ],
@@ -101,10 +103,13 @@ class _LibraryScreenState extends State<LibraryScreen> {
     final library = context.watch<LibraryProvider>();
     final player = context.watch<PlayerProvider>();
 
+    final folders = List<MusicFolder>.from(library.folders);
     final playlists = List<Playlist>.from(library.playlists);
     final songs = List<Song>.from(library.songs);
 
-    if (_sort == _LibrarySort.alphabetical) {
+    if (_sort == _LibrarySort.recent) {
+      songs.sort((a, b) => b.addedAt.compareTo(a.addedAt));
+    } else {
       playlists.sort(
         (a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()),
       );
@@ -117,7 +122,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
       bottom: false,
       child: Column(
         children: [
-          // Top Spotify "Your Library" AppBar
+          // Top AppBar
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 14, 8, 10),
             child: Row(
@@ -147,9 +152,19 @@ class _LibraryScreenState extends State<LibraryScreen> {
                   ),
                 ),
                 IconButton(
-                  tooltip: 'Add Music URL',
-                  onPressed: widget.onNavigateToAddMusic,
-                  icon: const Icon(Icons.add_link_rounded),
+                  tooltip: 'Scan device music',
+                  onPressed: library.isScanning
+                      ? null
+                      : () => library.hasPermission
+                          ? library.scanDeviceMusic()
+                          : library.requestPermissionAndScan(),
+                  icon: library.isScanning
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.refresh_rounded),
                 ),
                 IconButton(
                   tooltip: 'Create Playlist',
@@ -160,8 +175,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
             ),
           ),
 
-          // Filter Chips ("All", "Playlists", "Songs")
-          Padding(
+          // Filter Chips ("All", "Folders", "Playlists", "All Songs")
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.fromLTRB(16, 2, 16, 8),
             child: Row(
               children: [
@@ -172,6 +188,12 @@ class _LibraryScreenState extends State<LibraryScreen> {
                 ),
                 const SizedBox(width: 8),
                 _LibChip(
+                  label: 'Folders',
+                  selected: _filter == _LibraryFilter.folders,
+                  onTap: () => setState(() => _filter = _LibraryFilter.folders),
+                ),
+                const SizedBox(width: 8),
+                _LibChip(
                   label: 'Playlists',
                   selected: _filter == _LibraryFilter.playlists,
                   onTap: () =>
@@ -179,7 +201,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                 ),
                 const SizedBox(width: 8),
                 _LibChip(
-                  label: 'Songs',
+                  label: 'All Songs',
                   selected: _filter == _LibraryFilter.songs,
                   onTap: () => setState(() => _filter = _LibraryFilter.songs),
                 ),
@@ -195,9 +217,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
                 InkWell(
                   onTap: () {
                     setState(() {
-                      _sort = _sort == _LibrarySort.recent
-                          ? _LibrarySort.alphabetical
-                          : _LibrarySort.recent;
+                      _sort = _sort == _LibrarySort.alphabetical
+                          ? _LibrarySort.recent
+                          : _LibrarySort.alphabetical;
                     });
                   },
                   borderRadius: BorderRadius.circular(8),
@@ -212,9 +234,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
                         ),
                         const SizedBox(width: 6),
                         Text(
-                          _sort == _LibrarySort.recent
-                              ? 'Recently added'
-                              : 'Alphabetical',
+                          _sort == _LibrarySort.alphabetical
+                              ? 'Alphabetical (A-Z)'
+                              : 'Date added',
                           style: Theme.of(context).textTheme.labelMedium,
                         ),
                       ],
@@ -236,13 +258,13 @@ class _LibraryScreenState extends State<LibraryScreen> {
             ),
           ),
 
-          // Body
           Expanded(
             child: ListView(
-              padding: const EdgeInsets.only(bottom: 110),
+              padding: const EdgeInsets.only(bottom: 150),
               children: [
                 // Pinned Liked Songs Tile
-                if (_filter != _LibraryFilter.songs)
+                if (_filter == _LibraryFilter.all ||
+                    _filter == _LibraryFilter.playlists)
                   ListTile(
                     contentPadding: const EdgeInsets.symmetric(
                       horizontal: 16,
@@ -276,125 +298,194 @@ class _LibraryScreenState extends State<LibraryScreen> {
                     ),
                   ),
 
-                // Playlists Section
-                if (_filter != _LibraryFilter.songs) ...[
-                  if (_gridMode && playlists.isNotEmpty)
+                // Folders Section
+                if (_filter == _LibraryFilter.all ||
+                    _filter == _LibraryFilter.folders) ...[
+                  if (folders.isNotEmpty) ...[
                     Padding(
-                      padding: const EdgeInsets.all(16),
-                      child: GridView.builder(
-                        shrinkWrap: true,
-                        physics: const NeverScrollableScrollPhysics(),
-                        itemCount: playlists.length,
-                        gridDelegate:
-                            const SliverGridDelegateWithFixedCrossAxisCount(
-                          crossAxisCount: 2,
-                          crossAxisSpacing: 12,
-                          mainAxisSpacing: 12,
-                          childAspectRatio: 0.85,
-                        ),
-                        itemBuilder: (_, index) {
-                          final playlist = playlists[index];
-                          final pSongs = library.songsInPlaylist(playlist);
-                          return GestureDetector(
-                            onTap: () => Navigator.of(context).push(
-                              MaterialPageRoute<void>(
-                                builder: (_) => PlaylistDetailsScreen(
-                                  playlistId: playlist.id,
-                                ),
-                              ),
-                            ),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Expanded(
-                                  child: ArtworkImage(
-                                    imageUrl: pSongs.isNotEmpty
-                                        ? pSongs.first.thumbnailUrl
-                                        : null,
-                                    size: double.infinity,
-                                    borderRadius: 12,
-                                    fallbackIcon: Icons.queue_music_rounded,
-                                  ),
-                                ),
-                                const SizedBox(height: 8),
-                                Text(
-                                  playlist.name,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: Theme.of(context).textTheme.titleMedium,
-                                ),
-                                Text(
-                                  'Playlist • ${pSongs.length} songs',
-                                  style: Theme.of(context).textTheme.bodySmall,
-                                ),
-                              ],
-                            ),
-                          );
-                        },
+                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+                      child: Text(
+                        'Folders (${folders.length})',
+                        style: Theme.of(context).textTheme.titleSmall,
                       ),
-                    )
-                  else
-                    ...playlists.map((playlist) {
-                      final pSongs = library.songsInPlaylist(playlist);
-                      return ListTile(
+                    ),
+                    ...folders.map(
+                      (folder) => ListTile(
                         contentPadding: const EdgeInsets.symmetric(
                           horizontal: 16,
                           vertical: 4,
                         ),
                         onTap: () => Navigator.of(context).push(
                           MaterialPageRoute<void>(
-                            builder: (_) =>
-                                PlaylistDetailsScreen(playlistId: playlist.id),
+                            builder: (_) => FolderDetailsScreen(
+                              folderPath: folder.folderPath,
+                            ),
                           ),
                         ),
                         leading: ArtworkImage(
-                          imageUrl: pSongs.isNotEmpty
-                              ? pSongs.first.thumbnailUrl
-                              : null,
+                          imageUrl: folder.coverArtPath,
                           size: 56,
-                          borderRadius: 8,
-                          fallbackIcon: Icons.queue_music_rounded,
+                          borderRadius: 10,
+                          fallbackIcon: Icons.folder_rounded,
                         ),
                         title: Text(
-                          playlist.name,
+                          folder.folderName,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),
-                        subtitle: Text('Playlist • ${pSongs.length} songs'),
-                        trailing: const Icon(
-                          Icons.chevron_right_rounded,
-                          color: AppColors.textMuted,
+                        subtitle: Text('Folder • ${folder.trackCount} songs'),
+                        trailing: IconButton(
+                          tooltip: 'Play folder',
+                          onPressed: () => player.playQueue(
+                            folder.songs,
+                            sourceLabel: folder.folderName,
+                          ),
+                          icon: const Icon(
+                            Icons.play_circle_outline_rounded,
+                            color: AppColors.accentSoft,
+                          ),
                         ),
-                      );
-                    }),
+                      ),
+                    ),
+                  ],
                 ],
 
-                // Songs Section
-                if (_filter != _LibraryFilter.playlists) ...[
+                // Playlists Section
+                if (_filter == _LibraryFilter.all ||
+                    _filter == _LibraryFilter.playlists) ...[
+                  if (playlists.isNotEmpty) ...[
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+                      child: Text(
+                        'Playlists (${playlists.length})',
+                        style: Theme.of(context).textTheme.titleSmall,
+                      ),
+                    ),
+                    if (_gridMode)
+                      Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: GridView.builder(
+                          shrinkWrap: true,
+                          physics: const NeverScrollableScrollPhysics(),
+                          itemCount: playlists.length,
+                          gridDelegate:
+                              const SliverGridDelegateWithFixedCrossAxisCount(
+                            crossAxisCount: 2,
+                            crossAxisSpacing: 12,
+                            mainAxisSpacing: 12,
+                            childAspectRatio: 0.85,
+                          ),
+                          itemBuilder: (_, index) {
+                            final playlist = playlists[index];
+                            final pSongs = library.songsInPlaylist(playlist);
+                            return GestureDetector(
+                              onTap: () => Navigator.of(context).push(
+                                MaterialPageRoute<void>(
+                                  builder: (_) => PlaylistDetailsScreen(
+                                    playlistId: playlist.id,
+                                  ),
+                                ),
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Expanded(
+                                    child: ArtworkImage(
+                                      imageUrl: pSongs.isNotEmpty
+                                          ? pSongs.first.artworkPath
+                                          : null,
+                                      size: double.infinity,
+                                      borderRadius: 12,
+                                      fallbackIcon: Icons.queue_music_rounded,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  Text(
+                                    playlist.name,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .titleMedium,
+                                  ),
+                                  Text(
+                                    'Playlist • ${pSongs.length} songs',
+                                    style: Theme.of(context).textTheme.bodySmall,
+                                  ),
+                                ],
+                              ),
+                            );
+                          },
+                        ),
+                      )
+                    else
+                      ...playlists.map((playlist) {
+                        final pSongs = library.songsInPlaylist(playlist);
+                        return ListTile(
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 4,
+                          ),
+                          onTap: () => Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) => PlaylistDetailsScreen(
+                                playlistId: playlist.id,
+                              ),
+                            ),
+                          ),
+                          leading: ArtworkImage(
+                            imageUrl: pSongs.isNotEmpty
+                                ? pSongs.first.artworkPath
+                                : null,
+                            size: 56,
+                            borderRadius: 8,
+                            fallbackIcon: Icons.queue_music_rounded,
+                          ),
+                          title: Text(
+                            playlist.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          subtitle: Text('Playlist • ${pSongs.length} songs'),
+                          trailing: const Icon(
+                            Icons.chevron_right_rounded,
+                            color: AppColors.textMuted,
+                          ),
+                        );
+                      }),
+                  ],
+                ],
+
+                // All Songs Section
+                if (_filter == _LibraryFilter.all ||
+                    _filter == _LibraryFilter.songs) ...[
                   if (songs.isEmpty && _filter == _LibraryFilter.songs)
                     EmptyStateView(
                       icon: Icons.music_off_rounded,
-                      title: 'No saved songs yet',
+                      title: 'No local songs found',
                       subtitle:
-                          'Add tracks via YouTube URLs to listen anytime.',
-                      actionLabel: 'Add Music URL',
-                      onAction: widget.onNavigateToAddMusic,
+                          'Grant audio access and scan your device storage.',
+                      actionLabel: 'Open Folders',
+                      onAction: widget.onNavigateToFolders,
                     )
-                  else ...[
-                    if (songs.isNotEmpty)
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 14, 16, 4),
-                        child: Text(
-                          'Songs (${songs.length})',
-                          style: Theme.of(context).textTheme.titleSmall,
-                        ),
+                  else if (songs.isNotEmpty) ...[
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 14, 16, 4),
+                      child: Text(
+                        'All Songs (${songs.length})',
+                        style: Theme.of(context).textTheme.titleSmall,
                       ),
+                    ),
                     ...songs.map(
                       (song) => SongTile(
                         song: song,
                         isActive: player.currentSong?.id == song.id,
                         isPlaying: player.isPlaying,
-                        onTap: () => player.playSong(song, queue: songs),
+                        onTap: () => player.playSong(
+                          song,
+                          queue: songs,
+                          sourceLabel: 'All Songs',
+                        ),
                         onToggleFavourite: () async {
                           await library.toggleFavourite(song);
                           player.syncSongsFromLibrary(library.songs);

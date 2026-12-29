@@ -1,10 +1,12 @@
 import 'dart:async';
 import 'dart:math';
 
+import 'package:audio_session/audio_session.dart';
 import 'package:flutter/foundation.dart';
-import 'package:webview_flutter/webview_flutter.dart';
-import 'package:youtube_player_iframe/youtube_player_iframe.dart';
+import 'package:just_audio/just_audio.dart';
 
+import '../data/services/background_playback_bridge.dart';
+import '../data/services/native_dsp_player_service.dart';
 import '../domain/entities/song.dart';
 
 enum PlayerRepeatMode {
@@ -13,24 +15,34 @@ enum PlayerRepeatMode {
   one,
 }
 
-/// Global audio-focused YouTube embedded playback coordinator.
-/// Manages queue, shuffle, repeat, seeking, Mini Player & Now Playing state,
-/// and falls back to an internal playback clock when WebViewPlatform is unavailable
-/// (e.g., widget tests or unsupported desktop targets).
+/// Global local-audio player routing supported local files through the
+/// native C++17 DesiBeats DSP audio pipeline (`AAudio` / `OpenSL ES` + `MediaCodec`)
+/// when available, while preserving `MusicForegroundService` lock-screen controls
+/// and falling back safely to `just_audio` or a test clock when unavailable.
 class PlayerProvider extends ChangeNotifier {
   PlayerProvider({
     this._onTrackStarted,
-  }) {
-    _initControllerIfSupported();
+    NativeDspPlayerService? nativePlayerService,
+  }) : _nativeService = nativePlayerService {
+    _initBackgroundBridge();
+    _initAudioBackends();
   }
 
   final void Function(String songId)? _onTrackStarted;
+  final NativeDspPlayerService? _nativeService;
   final Random _random = Random();
 
-  YoutubePlayerController? _controller;
-  StreamSubscription<YoutubePlayerValue>? _valueSub;
-  StreamSubscription<YoutubeVideoState>? _stateSub;
+  BackgroundPlaybackBridge? _backgroundBridge;
+  AudioPlayer? _audioPlayer;
+  StreamSubscription<PlayerState>? _playerStateSub;
+  StreamSubscription<Duration>? _positionSub;
+  StreamSubscription<Duration?>? _durationSub;
+  StreamSubscription<NativePlayerEvent>? _nativeEventSub;
   Timer? _fallbackTimer;
+  bool _useFallbackClock = false;
+  bool _nativeBackendReady = false;
+  bool _usingNativeDspForCurrentTrack = false;
+  String? _dspRoutingStatus;
 
   List<Song> _queue = const [];
   List<int> _shuffledOrder = const [];
@@ -45,9 +57,8 @@ class PlayerProvider extends ChangeNotifier {
   Duration _duration = Duration.zero;
   String? _errorMessage;
   bool _handlingTrackEnd = false;
+  String? _activeSourceLabel;
 
-  YoutubePlayerController? get youtubeController => _controller;
-  bool get hasEmbeddedPlayer => _controller != null;
   List<Song> get queue => List.unmodifiable(_queue);
   int get currentIndex => _currentIndex;
   Song? get currentSong =>
@@ -66,6 +77,13 @@ class PlayerProvider extends ChangeNotifier {
   }
 
   String? get errorMessage => _errorMessage;
+  String get activeSourceLabel => _activeSourceLabel ?? 'Local Music Library';
+  bool get isCustomDspActive => _usingNativeDspForCurrentTrack;
+  String get dspRoutingStatus =>
+      _dspRoutingStatus ??
+      (_usingNativeDspForCurrentTrack
+          ? 'DesiBeats C++17 DSP Engine (32-bit Float)'
+          : 'Standard Player Fallback');
 
   double get progress {
     final totalMs = duration.inMilliseconds;
@@ -91,42 +109,41 @@ class PlayerProvider extends ChangeNotifier {
     _autoplayEnabled = enabled;
   }
 
-  void _initControllerIfSupported() {
-    if (!kIsWeb && WebViewPlatform.instance == null) {
-      return;
+  void _initBackgroundBridge() {
+    _backgroundBridge = BackgroundPlaybackBridge(
+      onPlay: () {
+        if (!_isPlaying) togglePlayPause();
+      },
+      onPause: () {
+        if (_isPlaying) togglePlayPause();
+      },
+      onNext: () => next(),
+      onPrevious: () => previous(),
+    );
+  }
+
+  Future<void> _initAudioBackends() async {
+    final native = _nativeService;
+    if (native != null && native.isSupportedPlatform) {
+      final handle = await native.getDspEngineHandle();
+      if (handle != null) {
+        _nativeBackendReady = true;
+        _nativeEventSub = native.events.listen(_onNativeEvent);
+      }
     }
 
     try {
-      final controller = YoutubePlayerController(
-        params: const YoutubePlayerParams(
-          mute: false,
-          showControls: false,
-          showFullscreenButton: false,
-          enableCaption: false,
-          showVideoAnnotations: false,
-          playsInline: true,
-          strictRelatedVideos: true,
-          privacyEnhancedMode: false,
-          origin: 'https://com.velour.music.velour_music',
-        ),
-      );
-      _controller = controller;
+      final session = await AudioSession.instance;
+      await session.configure(const AudioSessionConfiguration.music());
+      final player = AudioPlayer();
+      _audioPlayer = player;
 
-      _valueSub = controller.stream.listen((value) {
-        final state = value.playerState;
-        debugPrint(
-          '[NocturnePlayer] state=$state error=${value.error} videoId=${value.metaData.videoId} duration=${value.metaData.duration.inSeconds}s',
-        );
-        final nextBuffering = state == PlayerState.buffering;
-        final nextPlaying = state == PlayerState.playing;
-        final metaDuration = value.metaData.duration;
-
-        if (state == PlayerState.playing) {
-          controller.unMute();
-          controller.setVolume(100);
-        } else if (state == PlayerState.cued) {
-          controller.playVideo();
-        }
+      _playerStateSub = player.playerStateStream.listen((state) {
+        if (_usingNativeDspForCurrentTrack) return;
+        final nextBuffering =
+            state.processingState == ProcessingState.loading ||
+            state.processingState == ProcessingState.buffering;
+        final nextPlaying = state.playing;
 
         bool changed = false;
         if (_isBuffering != nextBuffering) {
@@ -137,43 +154,103 @@ class PlayerProvider extends ChangeNotifier {
           _isPlaying = nextPlaying;
           changed = true;
         }
-        if (metaDuration > Duration.zero && metaDuration != _duration) {
-          _duration = metaDuration;
-          changed = true;
-        }
-        if (value.hasError) {
-          _errorMessage = _mapYoutubeError(value.error);
-          _isPlaying = false;
-          _isBuffering = false;
-          changed = true;
-        } else if (state == PlayerState.playing && _errorMessage != null) {
-          _errorMessage = null;
-          changed = true;
+
+        if (changed) {
+          notifyListeners();
+          _syncBackgroundNotification();
         }
 
-        if (changed) notifyListeners();
-
-        if (state == PlayerState.ended && !_handlingTrackEnd) {
+        if (state.processingState == ProcessingState.completed &&
+            !_handlingTrackEnd) {
           _handleTrackEnded();
         }
       });
 
-      _stateSub = controller.videoStateStream.listen((videoState) {
-        if ((videoState.position - _position).abs() >=
-            const Duration(milliseconds: 250)) {
-          _position = videoState.position;
+      _positionSub = player.positionStream.listen((pos) {
+        if (_usingNativeDspForCurrentTrack) return;
+        if ((pos - _position).abs() >= const Duration(milliseconds: 250)) {
+          _position = pos;
           notifyListeners();
         }
       });
+
+      _durationSub = player.durationStream.listen((dur) {
+        if (_usingNativeDspForCurrentTrack) return;
+        if (dur != null && dur > Duration.zero && dur != _duration) {
+          _duration = dur;
+          notifyListeners();
+          _syncBackgroundNotification();
+        }
+      });
     } catch (_) {
-      _controller = null;
+      if (!_nativeBackendReady) {
+        _useFallbackClock = true;
+      }
+      _audioPlayer = null;
     }
+  }
+
+  void _onNativeEvent(NativePlayerEvent evt) {
+    if (!_usingNativeDspForCurrentTrack) return;
+    switch (evt.event) {
+      case 'tick':
+      case 'state':
+      case 'focus_resumed':
+      case 'focus_paused':
+      case 'focus_lost':
+      case 'becoming_noisy':
+        final posMs = (evt.data['positionMs'] as num?)?.toInt();
+        final durMs = (evt.data['durationMs'] as num?)?.toInt();
+        final playing = evt.data['isPlaying'] as bool?;
+        bool changed = false;
+        if (posMs != null) {
+          final nextPos = Duration(milliseconds: max(0, posMs));
+          if ((nextPos - _position).abs() >= const Duration(milliseconds: 200)) {
+            _position = nextPos;
+            changed = true;
+          }
+        }
+        if (durMs != null && durMs > 0) {
+          final nextDur = Duration(milliseconds: durMs);
+          if (nextDur != _duration) {
+            _duration = nextDur;
+            changed = true;
+          }
+        }
+        if (playing != null && playing != _isPlaying) {
+          _isPlaying = playing;
+          _isBuffering = false;
+          changed = true;
+          _syncBackgroundNotification();
+        }
+        if (changed) notifyListeners();
+      case 'completed':
+        if (!_handlingTrackEnd) {
+          _handleTrackEnded();
+        }
+    }
+  }
+
+  void _syncBackgroundNotification() {
+    final song = currentSong;
+    if (song == null) {
+      _backgroundBridge?.stop();
+      return;
+    }
+    _backgroundBridge?.updatePlaybackState(
+      title: song.title,
+      artist: song.artist,
+      isPlaying: _isPlaying,
+      duration: duration,
+      position: _position,
+    );
   }
 
   Future<void> playSong(
     Song song, {
     List<Song>? queue,
     bool shuffle = false,
+    String? sourceLabel,
   }) async {
     final targetQueue = (queue != null && queue.isNotEmpty)
         ? List<Song>.from(queue)
@@ -188,11 +265,17 @@ class PlayerProvider extends ChangeNotifier {
     _queue = targetQueue;
     _currentIndex = targetIndex;
     _shuffleEnabled = shuffle;
+    _activeSourceLabel = sourceLabel ?? song.folderName;
     _rebuildShuffledOrder(anchorIndex: targetIndex);
     await _loadAndPlayCurrent();
   }
 
-  Future<void> playQueue(List<Song> songs, {int startIndex = 0, bool shuffle = false}) async {
+  Future<void> playQueue(
+    List<Song> songs, {
+    int startIndex = 0,
+    bool shuffle = false,
+    String? sourceLabel,
+  }) async {
     if (songs.isEmpty) return;
     _queue = List<Song>.from(songs);
     _shuffleEnabled = shuffle;
@@ -200,6 +283,7 @@ class PlayerProvider extends ChangeNotifier {
         ? _random.nextInt(_queue.length)
         : startIndex.clamp(0, _queue.length - 1);
     _currentIndex = safeIndex;
+    _activeSourceLabel = sourceLabel ?? _queue[safeIndex].folderName;
     _rebuildShuffledOrder(anchorIndex: safeIndex);
     await _loadAndPlayCurrent();
   }
@@ -212,31 +296,92 @@ class PlayerProvider extends ChangeNotifier {
     _position = Duration.zero;
     _duration = song.duration > Duration.zero
         ? song.duration
-        : const Duration(minutes: 3, seconds: 30);
-    _isBuffering = _controller != null;
+        : const Duration(minutes: 3);
+    _isBuffering = !_useFallbackClock && (_nativeBackendReady || _audioPlayer != null);
     _isPlaying = true;
     notifyListeners();
+    _syncBackgroundNotification();
 
     _onTrackStarted?.call(song.id);
 
-    if (_controller != null) {
-      debugPrint('[NocturnePlayer] loading videoId=${song.youtubeVideoId}');
-      await _controller!.loadVideoById(videoId: song.youtubeVideoId);
-      await _controller!.unMute();
-      await _controller!.setVolume(100);
-      await _controller!.playVideo();
+    final uriString = song.playbackUri;
+    if (uriString.isEmpty) {
+      _usingNativeDspForCurrentTrack = false;
+      _dspRoutingStatus = 'Missing audio URI';
+      _errorMessage = 'Audio file path is missing.';
+      _isPlaying = false;
+      _isBuffering = false;
+      notifyListeners();
+      return;
+    }
+
+    final isRemoteUnsupported = uriString.contains('youtube.com') ||
+        uriString.contains('youtu.be');
+    if (_nativeBackendReady && _nativeService != null && !isRemoteUnsupported) {
+      await _audioPlayer?.stop();
+      final started = await _nativeService.openAndPlay(uriString, autoPlay: true);
+      if (started) {
+        _usingNativeDspForCurrentTrack = true;
+        _isBuffering = false;
+        _dspRoutingStatus = 'DesiBeats C++17 DSP Engine (Active)';
+        notifyListeners();
+        _syncBackgroundNotification();
+        return;
+      }
+    }
+
+    _usingNativeDspForCurrentTrack = false;
+    _dspRoutingStatus = isRemoteUnsupported
+        ? 'External stream (DSP bypass: unsupported source)'
+        : 'Fallback playback (DSP inactive for this source)';
+
+    final player = _audioPlayer;
+    if (player != null && !_useFallbackClock) {
+      try {
+        await player.setAudioSource(AudioSource.uri(Uri.parse(uriString)));
+        await player.play();
+      } catch (e) {
+        debugPrint('[NocturnePlayer] playback error: $e');
+        if (e.toString().contains('MissingPluginException')) {
+          _useFallbackClock = true;
+          _isBuffering = false;
+          _startFallbackTicker();
+          notifyListeners();
+        } else {
+          _errorMessage = 'Cannot play this audio file on device.';
+          _isPlaying = false;
+          _isBuffering = false;
+          notifyListeners();
+          _syncBackgroundNotification();
+        }
+      }
     } else {
+      _isBuffering = false;
       _startFallbackTicker();
     }
   }
 
   Future<void> togglePlayPause() async {
     if (!hasTrack) return;
-    if (_controller != null) {
+    if (_usingNativeDspForCurrentTrack && _nativeService != null) {
       if (_isPlaying) {
-        await _controller!.pauseVideo();
+        await _nativeService.pause();
+        _isPlaying = false;
       } else {
-        await _controller!.playVideo();
+        await _nativeService.play();
+        _isPlaying = true;
+      }
+      notifyListeners();
+      _syncBackgroundNotification();
+      return;
+    }
+
+    final player = _audioPlayer;
+    if (player != null && !_useFallbackClock) {
+      if (_isPlaying) {
+        await player.pause();
+      } else {
+        await player.play();
       }
       return;
     }
@@ -248,20 +393,26 @@ class PlayerProvider extends ChangeNotifier {
       _fallbackTimer?.cancel();
     }
     notifyListeners();
+    _syncBackgroundNotification();
   }
 
   Future<void> seekTo(Duration target) async {
     if (!hasTrack) return;
-    final maxSec = duration.inSeconds > 0 ? duration.inSeconds : 0;
-    final clampedSeconds = target.inSeconds.clamp(0, maxSec);
-    _position = Duration(seconds: clampedSeconds);
+    final maxMs = duration.inMilliseconds > 0 ? duration.inMilliseconds : 0;
+    final clampedMs = target.inMilliseconds.clamp(0, maxMs);
+    final clamped = Duration(milliseconds: clampedMs);
+    _position = clamped;
     notifyListeners();
+    _syncBackgroundNotification();
 
-    if (_controller != null) {
-      await _controller!.seekTo(
-        seconds: clampedSeconds.toDouble(),
-        allowSeekAhead: true,
-      );
+    if (_usingNativeDspForCurrentTrack && _nativeService != null) {
+      await _nativeService.seekTo(clamped);
+      return;
+    }
+
+    final player = _audioPlayer;
+    if (player != null && !_useFallbackClock) {
+      await player.seek(clamped);
     }
   }
 
@@ -421,9 +572,14 @@ class PlayerProvider extends ChangeNotifier {
     _position = Duration.zero;
     _duration = Duration.zero;
     _errorMessage = null;
-    if (_controller != null) {
+    _activeSourceLabel = null;
+    _usingNativeDspForCurrentTrack = false;
+    await _backgroundBridge?.stop();
+    await _nativeService?.stop();
+    final player = _audioPlayer;
+    if (player != null && !_useFallbackClock) {
       try {
-        await _controller!.stopVideo();
+        await player.stop();
       } catch (_) {}
     }
     notifyListeners();
@@ -475,13 +631,21 @@ class PlayerProvider extends ChangeNotifier {
     try {
       if (_repeatMode == PlayerRepeatMode.one) {
         await seekTo(Duration.zero);
-        if (_controller != null) {
-          await _controller!.playVideo();
-        } else {
+        if (_usingNativeDspForCurrentTrack && _nativeService != null) {
+          await _nativeService.play();
           _isPlaying = true;
-          _startFallbackTicker();
           notifyListeners();
+        } else {
+          final player = _audioPlayer;
+          if (player != null && !_useFallbackClock) {
+            await player.play();
+          } else {
+            _isPlaying = true;
+            _startFallbackTicker();
+            notifyListeners();
+          }
         }
+        _syncBackgroundNotification();
         return;
       }
 
@@ -507,6 +671,7 @@ class PlayerProvider extends ChangeNotifier {
     _isPlaying = false;
     _isBuffering = false;
     _position = duration;
+    await _backgroundBridge?.stop();
     notifyListeners();
   }
 
@@ -524,23 +689,15 @@ class PlayerProvider extends ChangeNotifier {
     });
   }
 
-  String _mapYoutubeError(YoutubeError error) {
-    return switch (error) {
-      YoutubeError.notEmbeddable ||
-      YoutubeError.sameAsNotEmbeddable =>
-        'Embedding is disabled for this track by its owner.',
-      YoutubeError.videoNotFound => 'Track is unavailable or removed.',
-      YoutubeError.invalidParam => 'Invalid track identifier.',
-      _ => 'Playback error occurred. Try skipping to the next track.',
-    };
-  }
-
   @override
   void dispose() {
     _fallbackTimer?.cancel();
-    _valueSub?.cancel();
-    _stateSub?.cancel();
-    _controller?.close();
+    _nativeEventSub?.cancel();
+    _playerStateSub?.cancel();
+    _positionSub?.cancel();
+    _durationSub?.cancel();
+    _backgroundBridge?.dispose();
+    _audioPlayer?.dispose();
     super.dispose();
   }
 }

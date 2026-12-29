@@ -5,38 +5,27 @@ import '../../core/theme/app_colors.dart';
 import '../../core/widgets/artwork_image.dart';
 import '../../core/widgets/empty_state_view.dart';
 import '../../core/widgets/section_header.dart';
-import '../../core/widgets/song_tile.dart';
+import '../../core/widgets/track_card.dart';
 import '../../core/widgets/track_options_sheet.dart';
-import '../../domain/entities/playlist.dart';
 import '../../domain/entities/song.dart';
 import '../../state/auth_provider.dart';
 import '../../state/library_provider.dart';
 import '../../state/player_provider.dart';
+import '../equalizer/dsp_studio_screen.dart';
 import '../favourites/favourites_screen.dart';
-import '../playlist/playlist_details_screen.dart';
+import '../folders/folder_details_screen.dart';
 import '../profile/profile_screen.dart';
 import '../settings/settings_screen.dart';
 
-enum _HomeFilter { all, music, playlists, favourites }
+class HomeScreen extends StatelessWidget {
+  const HomeScreen({
+    super.key,
+    required this.onNavigateToFolders,
+    required this.onNavigateToSearch,
+  });
 
-class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key, required this.onNavigateToAddMusic});
-
-  final VoidCallback onNavigateToAddMusic;
-
-  @override
-  State<HomeScreen> createState() => _HomeScreenState();
-}
-
-class _HomeScreenState extends State<HomeScreen> {
-  _HomeFilter _filter = _HomeFilter.all;
-
-  String _greeting() {
-    final hour = DateTime.now().hour;
-    if (hour < 12) return 'Good morning';
-    if (hour < 17) return 'Good afternoon';
-    return 'Good evening';
-  }
+  final VoidCallback onNavigateToFolders;
+  final VoidCallback onNavigateToSearch;
 
   @override
   Widget build(BuildContext context) {
@@ -45,31 +34,31 @@ class _HomeScreenState extends State<HomeScreen> {
     final player = context.watch<PlayerProvider>();
 
     final songs = library.songs;
-    final playlists = library.playlists;
+    final folders = library.folders;
     final recents = library.recentlyPlayedSongs;
-    final favourites = library.favouriteSongs;
+    final featuredSongs = recents.isNotEmpty ? recents : songs;
 
     return Container(
       decoration: const BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
+        gradient: RadialGradient(
+          center: Alignment(0.15, -0.95),
+          radius: 1.05,
           colors: [
             AppColors.oxfordBlue,
             AppColors.midnightNavy,
             AppColors.backgroundBlack,
           ],
-          stops: [0.0, 0.24, 0.55],
+          stops: [0.0, 0.36, 0.72],
         ),
       ),
       child: SafeArea(
         bottom: false,
         child: CustomScrollView(
           slivers: [
-            // Spotify-style greeting header + Profile / Favourites / Settings icons
+            // Top Header: Avatar + "Good to see you, Name" + Favourites & Settings buttons
             SliverToBoxAdapter(
               child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 14, 12, 12),
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
                 child: Row(
                   children: [
                     GestureDetector(
@@ -78,188 +67,284 @@ class _HomeScreenState extends State<HomeScreen> {
                           builder: (_) => const ProfileScreen(),
                         ),
                       ),
-                      child: CircleAvatar(
-                        radius: 18,
-                        backgroundColor: AppColors.steelAccent,
-                        child: Text(
-                          auth.user?.initials ?? 'N',
-                          style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                            fontSize: 13,
+                      child: Container(
+                        padding: const EdgeInsets.all(2),
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: AppColors.steelAccent.withValues(alpha: 0.7),
+                          ),
+                        ),
+                        child: CircleAvatar(
+                          radius: 20,
+                          backgroundColor: AppColors.oxfordBlue,
+                          child: Text(
+                            auth.user?.initials ?? 'N',
+                            style: Theme.of(context).textTheme.labelLarge,
                           ),
                         ),
                       ),
                     ),
                     const SizedBox(width: 12),
                     Expanded(
-                      child: Text(
-                        _greeting(),
-                        style: Theme.of(context).textTheme.headlineMedium,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                    IconButton(
-                      tooltip: 'Favourites',
-                      onPressed: () => Navigator.of(context).push(
-                        MaterialPageRoute<void>(
-                          builder: (_) => const FavouritesScreen(),
+                      child: GestureDetector(
+                        onTap: () => Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => const ProfileScreen(),
+                          ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Good to see you,',
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .bodySmall
+                                  ?.copyWith(color: AppColors.textSecondary),
+                            ),
+                            Text(
+                              auth.user?.displayName ?? 'Music Listener',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.titleMedium,
+                            ),
+                          ],
                         ),
                       ),
-                      icon: const Icon(Icons.favorite_outline_rounded),
                     ),
-                    IconButton(
+                    Stack(
+                      clipBehavior: Clip.none,
+                      children: [
+                        _CircleHeaderButton(
+                          icon: Icons.favorite_border_rounded,
+                          tooltip: 'Favourites',
+                          onTap: () => Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) => const FavouritesScreen(),
+                            ),
+                          ),
+                        ),
+                        if (library.favouriteSongs.isNotEmpty)
+                          Positioned(
+                            right: -2,
+                            top: -2,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 5,
+                                vertical: 1,
+                              ),
+                              decoration: BoxDecoration(
+                                color: AppColors.accentBright,
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Text(
+                                '${library.favouriteSongs.length}',
+                                style: const TextStyle(
+                                  fontSize: 9.5,
+                                  fontWeight: FontWeight.w800,
+                                  color: AppColors.midnightNavy,
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(width: 8),
+                    _CircleHeaderButton(
+                      icon: Icons.equalizer_rounded,
+                      tooltip: 'DesiBeats DSP Equalizer',
+                      onTap: () => DspStudioScreen.open(context),
+                    ),
+                    const SizedBox(width: 8),
+                    _CircleHeaderButton(
+                      icon: Icons.settings_outlined,
                       tooltip: 'Settings',
-                      onPressed: () => Navigator.of(context).push(
+                      onTap: () => Navigator.of(context).push(
                         MaterialPageRoute<void>(
                           builder: (_) => const SettingsScreen(),
                         ),
                       ),
-                      icon: const Icon(Icons.settings_outlined),
                     ),
                   ],
                 ),
               ),
             ),
 
-            // Filter chips row ("All", "Music", "Playlists", "Favourites")
+            // Hero Subtitle + Two-Line Title
             SliverToBoxAdapter(
-              child: SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.fromLTRB(16, 2, 16, 16),
-                child: Row(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    _FilterChip(
-                      label: 'All',
-                      selected: _filter == _HomeFilter.all,
-                      onTap: () => setState(() => _filter = _HomeFilter.all),
+                    Text(
+                      'Your device. Your music.',
+                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                        color: AppColors.textSecondary,
+                      ),
                     ),
-                    const SizedBox(width: 8),
-                    _FilterChip(
-                      label: 'Music',
-                      selected: _filter == _HomeFilter.music,
-                      onTap: () => setState(() => _filter = _HomeFilter.music),
-                    ),
-                    const SizedBox(width: 8),
-                    _FilterChip(
-                      label: 'Playlists',
-                      selected: _filter == _HomeFilter.playlists,
-                      onTap: () =>
-                          setState(() => _filter = _HomeFilter.playlists),
-                    ),
-                    const SizedBox(width: 8),
-                    _FilterChip(
-                      label: 'Favourites',
-                      selected: _filter == _HomeFilter.favourites,
-                      onTap: () =>
-                          setState(() => _filter = _HomeFilter.favourites),
+                    const SizedBox(height: 6),
+                    Text(
+                      'Listen to what\nmoves you',
+                      style: Theme.of(context).textTheme.displaySmall?.copyWith(
+                        fontSize: 30,
+                        height: 1.12,
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
                   ],
                 ),
               ),
             ),
 
-            if (songs.isEmpty && playlists.isEmpty)
+            // Pill Search Bar + Glowing "Folders" Action Pill
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 22),
+                child: _PillSearchActionBar(
+                  hintText: 'Search local songs, folders, artists...',
+                  actionLabel: 'Folders',
+                  actionIcon: Icons.folder_outlined,
+                  onSearchTap: onNavigateToSearch,
+                  onActionTap: onNavigateToFolders,
+                ),
+              ),
+            ),
+
+            if (!library.hasPermission && songs.isEmpty)
               SliverFillRemaining(
                 hasScrollBody: false,
                 child: EmptyStateView(
                   icon: Icons.library_music_outlined,
-                  title: 'Your private sanctuary is ready',
+                  title: 'Allow access to device music',
                   subtitle:
-                      'Paste any YouTube or YouTube Music URL to build your personal audio-only library.',
-                  actionLabel: 'Add First Track',
-                  onAction: widget.onNavigateToAddMusic,
+                      'Scan your phone storage to play All Songs and browse Folder-wise playlists offline.',
+                  actionLabel: 'Scan Device Music',
+                  onAction: library.requestPermissionAndScan,
+                ),
+              )
+            else if (songs.isEmpty)
+              SliverFillRemaining(
+                hasScrollBody: false,
+                child: EmptyStateView(
+                  icon: Icons.music_note_outlined,
+                  title: library.isScanning
+                      ? 'Scanning device storage...'
+                      : 'No local audio files found',
+                  subtitle:
+                      'Add MP3, M4A, AAC, FLAC, or WAV songs to your device storage and tap Rescan.',
+                  actionLabel: library.isScanning ? null : 'Rescan Storage',
+                  onAction: library.isScanning ? null : library.scanDeviceMusic,
                 ),
               )
             else ...[
-              // 2-Column Spotify Quick Pick Grid
-              if (_filter == _HomeFilter.all || _filter == _HomeFilter.music)
-                SliverToBoxAdapter(
-                  child: _QuickPickGrid(
-                    songs: recents.isNotEmpty ? recents : songs,
-                    playlists: playlists,
-                    onTapFavourites: () => Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => const FavouritesScreen(),
-                      ),
-                    ),
-                    onTapSong: (song) => player.playSong(song, queue: songs),
-                    onTapPlaylist: (playlist) => Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) =>
-                            PlaylistDetailsScreen(playlistId: playlist.id),
-                      ),
-                    ),
+              // Featured Carousel Cards ("In Your Rotation" / "Featured Tracks")
+              SliverToBoxAdapter(
+                child: SectionHeader(
+                  title: recents.isNotEmpty ? 'In Your Rotation' : 'Featured Tracks',
+                  actionLabel: 'See all',
+                  onAction: onNavigateToSearch,
+                ),
+              ),
+              const SliverToBoxAdapter(child: SizedBox(height: 12)),
+              SliverToBoxAdapter(
+                child: SizedBox(
+                  height: 204,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    itemCount: featuredSongs.length.clamp(0, 12),
+                    separatorBuilder: (_, _) => const SizedBox(width: 12),
+                    itemBuilder: (_, index) {
+                      final song = featuredSongs[index];
+                      return _HeroTrackCard(
+                        song: song,
+                        isActive: player.currentSong?.id == song.id,
+                        isPlaying: player.isPlaying,
+                        onTap: () => player.playSong(
+                          song,
+                          queue: featuredSongs,
+                          sourceLabel: 'In Your Rotation',
+                        ),
+                        onToggleFavourite: () async {
+                          await library.toggleFavourite(song);
+                          player.syncSongsFromLibrary(library.songs);
+                        },
+                      );
+                    },
                   ),
                 ),
+              ),
 
-              // Recently Played horizontal carousel
-              if ((_filter == _HomeFilter.all ||
-                      _filter == _HomeFilter.music) &&
-                  recents.isNotEmpty) ...[
-                const SliverToBoxAdapter(child: SizedBox(height: 24)),
+              // Music Folders Horizontal Quick Cards
+              if (folders.isNotEmpty) ...[
+                const SliverToBoxAdapter(child: SizedBox(height: 22)),
                 SliverToBoxAdapter(
                   child: SectionHeader(
-                    title: 'Recently played',
-                    actionLabel: 'Play all',
-                    onAction: () => player.playQueue(recents),
+                    title: 'Music Folders (${folders.length})',
+                    actionLabel: 'All folders',
+                    onAction: onNavigateToFolders,
                   ),
                 ),
-                const SliverToBoxAdapter(child: SizedBox(height: 12)),
+                const SliverToBoxAdapter(child: SizedBox(height: 10)),
                 SliverToBoxAdapter(
                   child: SizedBox(
-                    height: 186,
+                    height: 62,
                     child: ListView.separated(
                       scrollDirection: Axis.horizontal,
                       padding: const EdgeInsets.symmetric(horizontal: 16),
-                      itemCount: recents.length,
-                      separatorBuilder: (_, _) => const SizedBox(width: 14),
+                      itemCount: folders.length,
+                      separatorBuilder: (_, _) => const SizedBox(width: 10),
                       itemBuilder: (_, index) {
-                        final song = recents[index];
-                        return _SquareMusicCard(
-                          title: song.title,
-                          subtitle: song.artist,
-                          imageUrl: song.thumbnailUrl,
-                          isActive: player.currentSong?.id == song.id,
-                          onTap: () => player.playSong(song, queue: recents),
-                        );
-                      },
-                    ),
-                  ),
-                ),
-              ],
-
-              // Your Playlists horizontal carousel
-              if ((_filter == _HomeFilter.all ||
-                      _filter == _HomeFilter.playlists) &&
-                  playlists.isNotEmpty) ...[
-                const SliverToBoxAdapter(child: SizedBox(height: 22)),
-                const SliverToBoxAdapter(
-                  child: SectionHeader(title: 'Made for you'),
-                ),
-                const SliverToBoxAdapter(child: SizedBox(height: 12)),
-                SliverToBoxAdapter(
-                  child: SizedBox(
-                    height: 188,
-                    child: ListView.separated(
-                      scrollDirection: Axis.horizontal,
-                      padding: const EdgeInsets.symmetric(horizontal: 16),
-                      itemCount: playlists.length,
-                      separatorBuilder: (_, _) => const SizedBox(width: 14),
-                      itemBuilder: (_, index) {
-                        final playlist = playlists[index];
-                        final pSongs = library.songsInPlaylist(playlist);
-                        return _SquareMusicCard(
-                          title: playlist.name,
-                          subtitle: '${pSongs.length} tracks',
-                          imageUrl: pSongs.isNotEmpty
-                              ? pSongs.first.thumbnailUrl
-                              : null,
-                          fallbackIcon: Icons.queue_music_rounded,
+                        final folder = folders[index];
+                        return InkWell(
                           onTap: () => Navigator.of(context).push(
                             MaterialPageRoute<void>(
-                              builder: (_) => PlaylistDetailsScreen(
-                                playlistId: playlist.id,
+                              builder: (_) => FolderDetailsScreen(
+                                folderPath: folder.folderPath,
                               ),
+                            ),
+                          ),
+                          borderRadius: BorderRadius.circular(16),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 8,
+                            ),
+                            decoration: BoxDecoration(
+                              color: AppColors.backgroundDarkGrey,
+                              borderRadius: BorderRadius.circular(16),
+                              border: Border.all(color: AppColors.chipBorder),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                ArtworkImage(
+                                  imageUrl: folder.coverArtPath,
+                                  size: 40,
+                                  borderRadius: 10,
+                                  fallbackIcon: Icons.folder_rounded,
+                                ),
+                                const SizedBox(width: 10),
+                                Column(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      folder.folderName,
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .titleMedium
+                                          ?.copyWith(fontSize: 13.5),
+                                    ),
+                                    Text(
+                                      '${folder.trackCount} songs',
+                                      style: Theme.of(context).textTheme.bodySmall,
+                                    ),
+                                  ],
+                                ),
+                              ],
                             ),
                           ),
                         );
@@ -269,57 +354,51 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ],
 
-              // Filtered Song List ("Saved Tracks" or "Favourites")
-              if (_filter != _HomeFilter.playlists) ...[
-                const SliverToBoxAdapter(child: SizedBox(height: 22)),
-                SliverToBoxAdapter(
-                  child: SectionHeader(
-                    title: _filter == _HomeFilter.favourites
-                        ? 'Your favourite tracks'
-                        : 'Saved in your library',
-                    actionLabel: '+ Add URL',
-                    onAction: widget.onNavigateToAddMusic,
+              // All Songs Rounded Track Cards
+              const SliverToBoxAdapter(child: SizedBox(height: 22)),
+              SliverToBoxAdapter(
+                child: SectionHeader(
+                  title: 'All Songs (${songs.length})',
+                  actionLabel: 'Shuffle all',
+                  onAction: () => player.playQueue(
+                    songs,
+                    shuffle: true,
+                    sourceLabel: 'All Songs',
                   ),
                 ),
-                const SliverToBoxAdapter(child: SizedBox(height: 6)),
-                if (_filter == _HomeFilter.favourites && favourites.isEmpty)
-                  SliverToBoxAdapter(
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 20,
-                        vertical: 28,
-                      ),
-                      child: Text(
-                        'Tap the heart icon on any track to save it to Favourites.',
-                        style: Theme.of(context).textTheme.bodyMedium,
-                      ),
+              ),
+              const SliverToBoxAdapter(child: SizedBox(height: 8)),
+              SliverList.builder(
+                itemCount: songs.length,
+                itemBuilder: (_, index) {
+                  final song = songs[index];
+                  final isCurrent = player.currentSong?.id == song.id;
+                  return TrackCard(
+                    song: song,
+                    isActive: isCurrent,
+                    isPlaying: isCurrent && player.isPlaying,
+                    progress: isCurrent ? player.progress : 0.0,
+                    onTap: () => player.playSong(
+                      song,
+                      queue: songs,
+                      sourceLabel: 'All Songs',
                     ),
-                  )
-                else
-                  SliverList.builder(
-                    itemCount: _filter == _HomeFilter.favourites
-                        ? favourites.length
-                        : songs.length,
-                    itemBuilder: (_, index) {
-                      final list = _filter == _HomeFilter.favourites
-                          ? favourites
-                          : songs;
-                      final song = list[index];
-                      return SongTile(
-                        song: song,
-                        isActive: player.currentSong?.id == song.id,
-                        isPlaying: player.isPlaying,
-                        onTap: () => player.playSong(song, queue: list),
-                        onToggleFavourite: () async {
-                          await library.toggleFavourite(song);
-                          player.syncSongsFromLibrary(library.songs);
-                        },
-                        onMoreTap: () => showTrackOptionsSheet(context, song),
-                      );
+                    onPlayPause: () {
+                      if (isCurrent) {
+                        player.togglePlayPause();
+                      } else {
+                        player.playSong(
+                          song,
+                          queue: songs,
+                          sourceLabel: 'All Songs',
+                        );
+                      }
                     },
-                  ),
-              ],
-              const SliverToBoxAdapter(child: SizedBox(height: 110)),
+                    onMoreTap: () => showTrackOptionsSheet(context, song),
+                  );
+                },
+              ),
+              const SliverToBoxAdapter(child: SizedBox(height: 150)),
             ],
           ],
         ),
@@ -328,229 +407,264 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 }
 
-class _FilterChip extends StatelessWidget {
-  const _FilterChip({
-    required this.label,
-    required this.selected,
+class _CircleHeaderButton extends StatelessWidget {
+  const _CircleHeaderButton({
+    required this.icon,
+    required this.tooltip,
     required this.onTap,
   });
 
-  final String label;
-  final bool selected;
+  final IconData icon;
+  final String tooltip;
   final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: tooltip,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(22),
+        child: Container(
+          width: 40,
+          height: 40,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: AppColors.backgroundDarkGrey.withValues(alpha: 0.75),
+            border: Border.all(
+              color: AppColors.chipBorder.withValues(alpha: 0.8),
+            ),
+          ),
+          child: Icon(icon, size: 19, color: AppColors.textPrimary),
+        ),
+      ),
+    );
+  }
+}
+
+class _PillSearchActionBar extends StatelessWidget {
+  const _PillSearchActionBar({
+    required this.hintText,
+    required this.actionLabel,
+    required this.actionIcon,
+    required this.onSearchTap,
+    required this.onActionTap,
+  });
+
+  final String hintText;
+  final String actionLabel;
+  final IconData actionIcon;
+  final VoidCallback onSearchTap;
+  final VoidCallback onActionTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: 54,
+      padding: const EdgeInsets.fromLTRB(16, 6, 6, 6),
+      decoration: BoxDecoration(
+        color: AppColors.backgroundDarkGrey,
+        borderRadius: BorderRadius.circular(30),
+        border: Border.all(color: AppColors.chipBorder),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: GestureDetector(
+              onTap: onSearchTap,
+              behavior: HitTestBehavior.opaque,
+              child: Row(
+                children: [
+                  const Icon(
+                    Icons.search_rounded,
+                    size: 21,
+                    color: AppColors.textSecondary,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      hintText,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                        color: AppColors.textMuted,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          GestureDetector(
+            onTap: onActionTap,
+            child: Container(
+              height: 40,
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(22),
+                gradient: const LinearGradient(
+                  colors: [
+                    AppColors.accentBright,
+                    AppColors.steelAccent,
+                    AppColors.oxfordBlue,
+                  ],
+                ),
+                border: Border.all(
+                  color: AppColors.accentSoft.withValues(alpha: 0.35),
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(actionIcon, size: 15, color: AppColors.textPrimary),
+                  const SizedBox(width: 6),
+                  Text(
+                    actionLabel,
+                    style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                      color: AppColors.textPrimary,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _HeroTrackCard extends StatelessWidget {
+  const _HeroTrackCard({
+    required this.song,
+    required this.isActive,
+    required this.isPlaying,
+    required this.onTap,
+    required this.onToggleFavourite,
+  });
+
+  final Song song;
+  final bool isActive;
+  final bool isPlaying;
+  final VoidCallback onTap;
+  final VoidCallback onToggleFavourite;
 
   @override
   Widget build(BuildContext context) {
     return GestureDetector(
       onTap: onTap,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 180),
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      child: Container(
+        width: 146,
         decoration: BoxDecoration(
-          color: selected ? AppColors.steelAccent : AppColors.oxfordBlue,
-          borderRadius: BorderRadius.circular(20),
+          borderRadius: BorderRadius.circular(18),
           border: Border.all(
-            color: selected ? AppColors.accentBright : AppColors.chipBorder,
+            color: isActive ? AppColors.accentBright : AppColors.chipBorder,
           ),
         ),
-        child: Text(
-          label,
-          style: Theme.of(context).textTheme.labelMedium?.copyWith(
-            color: selected ? AppColors.textPrimary : AppColors.textSecondary,
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _QuickPickGrid extends StatelessWidget {
-  const _QuickPickGrid({
-    required this.songs,
-    required this.playlists,
-    required this.onTapFavourites,
-    required this.onTapSong,
-    required this.onTapPlaylist,
-  });
-
-  final List<Song> songs;
-  final List<Playlist> playlists;
-  final VoidCallback onTapFavourites;
-  final ValueChanged<Song> onTapSong;
-  final ValueChanged<Playlist> onTapPlaylist;
-
-  @override
-  Widget build(BuildContext context) {
-    final tiles = <Widget>[
-      _QuickPickTile(
-        title: 'Liked Songs',
-        onTap: onTapFavourites,
-        leading: Container(
-          width: 54,
-          height: 54,
-          decoration: const BoxDecoration(
-            gradient: AppColors.favouritesGradient,
-            borderRadius: BorderRadius.horizontal(left: Radius.circular(6)),
-          ),
-          child: const Icon(
-            Icons.favorite_rounded,
-            color: AppColors.textPrimary,
-            size: 22,
-          ),
-        ),
-      ),
-    ];
-
-    for (final p in playlists.take(2)) {
-      tiles.add(
-        _QuickPickTile(
-          title: p.name,
-          onTap: () => onTapPlaylist(p),
-          leading: Container(
-            width: 54,
-            height: 54,
-            decoration: const BoxDecoration(
-              color: AppColors.steelBlue,
-              borderRadius: BorderRadius.horizontal(left: Radius.circular(6)),
-            ),
-            child: const Icon(
-              Icons.queue_music_rounded,
-              color: AppColors.textPrimary,
-            ),
-          ),
-        ),
-      );
-    }
-
-    for (final song in songs) {
-      if (tiles.length >= 6) break;
-      tiles.add(
-        _QuickPickTile(
-          title: song.title,
-          onTap: () => onTapSong(song),
-          leading: ClipRRect(
-            borderRadius: const BorderRadius.horizontal(
-              left: Radius.circular(6),
-            ),
-            child: ArtworkImage(
-              imageUrl: song.thumbnailUrl,
-              size: 54,
-              borderRadius: 0,
-            ),
-          ),
-        ),
-      );
-    }
-
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16),
-      child: GridView.count(
-        shrinkWrap: true,
-        physics: const NeverScrollableScrollPhysics(),
-        crossAxisCount: 2,
-        mainAxisSpacing: 8,
-        crossAxisSpacing: 8,
-        childAspectRatio: 3.1,
-        children: tiles,
-      ),
-    );
-  }
-}
-
-class _QuickPickTile extends StatelessWidget {
-  const _QuickPickTile({
-    required this.title,
-    required this.leading,
-    required this.onTap,
-  });
-
-  final String title;
-  final Widget leading;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return Material(
-      color: AppColors.oxfordBlue.withValues(alpha: 0.85),
-      borderRadius: BorderRadius.circular(6),
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(6),
-        child: Row(
-          children: [
-            leading,
-            const SizedBox(width: 10),
-            Expanded(
-              child: Padding(
-                padding: const EdgeInsets.only(right: 8),
-                child: Text(
-                  title,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                    fontSize: 12.5,
-                    height: 1.2,
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(17),
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              ArtworkImage(
+                imageUrl: song.artworkPath,
+                size: 204,
+                borderRadius: 0,
+              ),
+              Container(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      Colors.black.withValues(alpha: 0.12),
+                      Colors.black.withValues(alpha: 0.35),
+                      AppColors.midnightNavy.withValues(alpha: 0.94),
+                    ],
+                    stops: const [0.0, 0.45, 1.0],
                   ),
                 ),
               ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _SquareMusicCard extends StatelessWidget {
-  const _SquareMusicCard({
-    required this.title,
-    required this.subtitle,
-    required this.imageUrl,
-    required this.onTap,
-    this.isActive = false,
-    this.fallbackIcon = Icons.music_note_rounded,
-  });
-
-  final String title;
-  final String subtitle;
-  final String? imageUrl;
-  final VoidCallback onTap;
-  final bool isActive;
-  final IconData fallbackIcon;
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: SizedBox(
-        width: 136,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            ArtworkImage(
-              imageUrl: imageUrl,
-              size: 136,
-              borderRadius: 12,
-              fallbackIcon: fallbackIcon,
-            ),
-            const SizedBox(height: 8),
-            Text(
-              title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                fontSize: 13.5,
-                color: isActive ? AppColors.accentBright : AppColors.textPrimary,
+              Positioned(
+                top: 8,
+                right: 8,
+                child: GestureDetector(
+                  onTap: onToggleFavourite,
+                  child: Container(
+                    width: 30,
+                    height: 30,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: Colors.black.withValues(alpha: 0.52),
+                      border: Border.all(
+                        color: Colors.white.withValues(alpha: 0.2),
+                      ),
+                    ),
+                    child: Icon(
+                      song.isFavourite
+                          ? Icons.favorite_rounded
+                          : Icons.favorite_border_rounded,
+                      size: 15,
+                      color: song.isFavourite
+                          ? AppColors.accentBright
+                          : AppColors.textPrimary,
+                    ),
+                  ),
+                ),
               ),
-            ),
-            const SizedBox(height: 2),
-            Text(
-              subtitle,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-          ],
+              Positioned(
+                left: 10,
+                right: 10,
+                bottom: 10,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      song.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                      style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                        fontSize: 13,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      song.artist,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: AppColors.textSecondary,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(vertical: 6),
+                      decoration: BoxDecoration(
+                        color: isActive
+                            ? AppColors.accentBright
+                            : AppColors.textPrimary,
+                        borderRadius: BorderRadius.circular(18),
+                      ),
+                      child: Text(
+                        isActive && isPlaying ? 'Playing' : 'Play',
+                        textAlign: TextAlign.center,
+                        style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                          color: AppColors.midnightNavy,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

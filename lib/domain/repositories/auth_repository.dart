@@ -11,4 +11,5 @@ abstract class AuthRepository {
   });
   Future<void> signOut();
   Future<void> updateDisplayName(String displayName);
+  Future<void> deleteAccount();
 }

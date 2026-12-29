@@ -3,19 +3,14 @@ import 'dart:convert';
 
 import 'package:uuid/uuid.dart';
 
-import '../../core/config/app_config.dart';
-import '../../core/config/demo_tracks.dart';
 import '../../domain/entities/playlist.dart';
 import '../../domain/entities/recent_play.dart';
 import '../../domain/entities/song.dart';
 import '../../domain/repositories/library_repository.dart';
 import '../services/local_storage_service.dart';
-import 'firestore_library_repository.dart' show DuplicateSongException;
-import 'local_auth_repository.dart';
 
-/// Strictly user-scoped local library repository (`nocturne_lib_{userId}_...`)
-/// so every account keeps completely isolated songs, playlists, and recents
-/// even when Firebase isn't attached yet.
+/// Strictly user-scoped local library repository (`nocturne_local_v2_{userId}_...`)
+/// storing scanned local track metadata, favourites, playlists, and recents.
 class LocalLibraryRepository implements LibraryRepository {
   LocalLibraryRepository(this._storage);
 
@@ -26,27 +21,9 @@ class LocalLibraryRepository implements LibraryRepository {
   final Map<String, StreamController<List<Playlist>>> _playlistControllers = {};
   final Map<String, StreamController<List<RecentPlay>>> _recentControllers = {};
 
-  String _songsKey(String uid) => 'nocturne_lib_${uid}_songs';
-  String _playlistsKey(String uid) => 'nocturne_lib_${uid}_playlists';
-  String _recentsKey(String uid) => 'nocturne_lib_${uid}_recents';
-  String _demoSeededKey(String uid) => 'nocturne_demo_seeded_$uid';
-
-  Future<void> _ensureDemoSeededIfNeeded(String uid) async {
-    final demoUid = LocalAuthRepository.uidForEmail(AppConfig.defaultEmail);
-    if (uid != demoUid) return;
-    if (_storage.getString(_demoSeededKey(uid)) == '1') return;
-
-    await _storage.setString(_demoSeededKey(uid), '1');
-    if (_readSongs(uid).isEmpty) {
-      await _writeSongs(uid, DemoTracks.buildSongs(uid));
-    }
-    if (_readPlaylists(uid).isEmpty) {
-      await _writePlaylists(uid, DemoTracks.buildPlaylists(uid));
-    }
-    if (_readRecents(uid).isEmpty) {
-      await _writeRecents(uid, DemoTracks.buildRecents());
-    }
-  }
+  String _songsKey(String uid) => 'nocturne_local_v2_${uid}_songs';
+  String _playlistsKey(String uid) => 'nocturne_local_v2_${uid}_playlists';
+  String _recentsKey(String uid) => 'nocturne_local_v2_${uid}_recents';
 
   List<Song> _readSongs(String uid) {
     final raw = _storage.getString(_songsKey(uid));
@@ -56,7 +33,9 @@ class LocalLibraryRepository implements LibraryRepository {
       final songs = list
           .map((e) => Song.fromMap(Map<String, dynamic>.from(e as Map)))
           .toList();
-      songs.sort((a, b) => b.addedAt.compareTo(a.addedAt));
+      songs.sort(
+        (a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()),
+      );
       return songs;
     } catch (_) {
       return [];
@@ -119,7 +98,6 @@ class LocalLibraryRepository implements LibraryRepository {
 
   @override
   Stream<List<Song>> watchSongs(String userId) async* {
-    await _ensureDemoSeededIfNeeded(userId);
     final controller = _songControllers.putIfAbsent(
       userId,
       () => StreamController<List<Song>>.broadcast(),
@@ -130,7 +108,6 @@ class LocalLibraryRepository implements LibraryRepository {
 
   @override
   Stream<List<Playlist>> watchPlaylists(String userId) async* {
-    await _ensureDemoSeededIfNeeded(userId);
     final controller = _playlistControllers.putIfAbsent(
       userId,
       () => StreamController<List<Playlist>>.broadcast(),
@@ -141,7 +118,6 @@ class LocalLibraryRepository implements LibraryRepository {
 
   @override
   Stream<List<RecentPlay>> watchRecentlyPlayed(String userId) async* {
-    await _ensureDemoSeededIfNeeded(userId);
     final controller = _recentControllers.putIfAbsent(
       userId,
       () => StreamController<List<RecentPlay>>.broadcast(),
@@ -151,22 +127,22 @@ class LocalLibraryRepository implements LibraryRepository {
   }
 
   @override
-  Future<bool> hasSongWithVideoId(String userId, String youtubeVideoId) async {
-    return _readSongs(userId).any((s) => s.youtubeVideoId == youtubeVideoId);
-  }
-
-  @override
-  Future<Song> addSong(String userId, Song song) async {
-    final songs = _readSongs(userId);
-    if (songs.any((s) => s.youtubeVideoId == song.youtubeVideoId)) {
-      throw const DuplicateSongException(
-        'This song is already in your personal library.',
-      );
-    }
-    final saved = song.copyWith(id: song.youtubeVideoId, userId: userId);
-    songs.insert(0, saved);
-    await _writeSongs(userId, songs);
-    return saved;
+  Future<void> replaceScannedSongs(
+    String userId,
+    List<Song> scannedSongs,
+  ) async {
+    final existingFavs = {
+      for (final s in _readSongs(userId)) s.id: s.isFavourite,
+    };
+    final merged = scannedSongs
+        .map(
+          (s) => s.copyWith(
+            userId: userId,
+            isFavourite: existingFavs[s.id] ?? s.isFavourite,
+          ),
+        )
+        .toList();
+    await _writeSongs(userId, merged);
   }
 
   @override
@@ -296,5 +272,15 @@ class LocalLibraryRepository implements LibraryRepository {
   @override
   Future<void> clearRecentlyPlayed(String userId) async {
     await _writeRecents(userId, []);
+  }
+
+  @override
+  Future<void> clearUserLibrary(String userId) async {
+    await _storage.remove(_songsKey(userId));
+    await _storage.remove(_playlistsKey(userId));
+    await _storage.remove(_recentsKey(userId));
+    _songControllers[userId]?.add(const []);
+    _playlistControllers[userId]?.add(const []);
+    _recentControllers[userId]?.add(const []);
   }
 }

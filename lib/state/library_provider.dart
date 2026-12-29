@@ -2,8 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
-import '../core/utils/youtube_url_parser.dart';
-import '../data/services/youtube_metadata_service.dart';
+import '../data/services/local_audio_service.dart';
+import '../domain/entities/music_folder.dart';
 import '../domain/entities/playlist.dart';
 import '../domain/entities/recent_play.dart';
 import '../domain/entities/song.dart';
@@ -12,11 +12,11 @@ import '../domain/repositories/library_repository.dart';
 class LibraryProvider extends ChangeNotifier {
   LibraryProvider({
     required this._repository,
-    required this._metadataService,
+    required this._localAudioService,
   });
 
   final LibraryRepository _repository;
-  final YouTubeMetadataService _metadataService;
+  final LocalAudioService _localAudioService;
 
   String? _userId;
   StreamSubscription<List<Song>>? _songsSub;
@@ -27,12 +27,19 @@ class LibraryProvider extends ChangeNotifier {
   List<Playlist> _playlists = const [];
   List<RecentPlay> _recentPlays = const [];
   bool _isLoading = false;
+  bool _isScanning = false;
+  bool _hasPermission = false;
+  String? _scanError;
+  int _minDurationMs = 5000;
 
   String? get userId => _userId;
   List<Song> get songs => _songs;
   List<Playlist> get playlists => _playlists;
   List<RecentPlay> get recentPlays => _recentPlays;
   bool get isLoading => _isLoading;
+  bool get isScanning => _isScanning;
+  bool get hasPermission => _hasPermission;
+  String? get scanError => _scanError;
 
   List<Song> get favouriteSongs =>
       _songs.where((s) => s.isFavourite).toList(growable: false);
@@ -43,6 +50,36 @@ class LibraryProvider extends ChangeNotifier {
         .map((r) => byId[r.songId])
         .whereType<Song>()
         .toList(growable: false);
+  }
+
+  /// Groups all scanned local songs by their parent folder on device storage.
+  List<MusicFolder> get folders {
+    final grouped = <String, List<Song>>{};
+    final folderNames = <String, String>{};
+    for (final song in _songs) {
+      grouped.putIfAbsent(song.folderPath, () => []).add(song);
+      folderNames[song.folderPath] = song.folderName;
+    }
+
+    final result = grouped.entries.map((entry) {
+      return MusicFolder(
+        folderPath: entry.key,
+        folderName: folderNames[entry.key] ?? 'Folder',
+        songs: List<Song>.unmodifiable(entry.value),
+      );
+    }).toList();
+
+    result.sort(
+      (a, b) => a.folderName.toLowerCase().compareTo(b.folderName.toLowerCase()),
+    );
+    return result;
+  }
+
+  MusicFolder? findFolderByPath(String folderPath) {
+    for (final folder in folders) {
+      if (folder.folderPath == folderPath) return folder;
+    }
+    return null;
   }
 
   Song? findSongById(String songId) {
@@ -67,6 +104,10 @@ class LibraryProvider extends ChangeNotifier {
         .toList(growable: false);
   }
 
+  void setFilterShortClips(bool filterShort) {
+    _minDurationMs = filterShort ? 5000 : 0;
+  }
+
   void bindUser(String? newUserId) {
     if (_userId == newUserId) return;
     _cancelSubscriptions();
@@ -77,6 +118,8 @@ class LibraryProvider extends ChangeNotifier {
       _playlists = const [];
       _recentPlays = const [];
       _isLoading = false;
+      _isScanning = false;
+      _scanError = null;
       notifyListeners();
       return;
     }
@@ -99,49 +142,64 @@ class LibraryProvider extends ChangeNotifier {
       _recentPlays = recents;
       notifyListeners();
     });
+
+    _checkAndScanOnBind();
   }
 
-  bool isDuplicateUrl(String rawUrl) {
-    final videoId = YouTubeUrlParser.extractVideoId(rawUrl);
-    if (videoId == null) return false;
-    return _songs.any((s) => s.youtubeVideoId == videoId);
-  }
-
-  bool isDuplicateVideoId(String videoId) =>
-      _songs.any((s) => s.youtubeVideoId == videoId);
-
-  Future<FetchedYouTubeMetadata> fetchMetadata(
-    String rawUrl, {
-    String? customApiKey,
-  }) {
-    return _metadataService.fetchFromUrl(
-      rawUrl,
-      customApiKey: customApiKey,
-    );
-  }
-
-  Future<Song> addTrackFromMetadata(
-    FetchedYouTubeMetadata meta, {
-    List<String> playlistIds = const [],
-  }) async {
-    final uid = _requireUserId();
-    final song = Song(
-      id: meta.videoId,
-      userId: uid,
-      youtubeVideoId: meta.videoId,
-      sourceUrl: meta.canonicalUrl,
-      title: meta.title,
-      artist: meta.artist,
-      thumbnailUrl: meta.thumbnailUrl,
-      durationSeconds: meta.durationSeconds,
-      addedAt: DateTime.now(),
-      isFavourite: false,
-    );
-    final saved = await _repository.addSong(uid, song);
-    for (final playlistId in playlistIds) {
-      await _repository.addSongToPlaylist(uid, playlistId, saved.id);
+  Future<void> _checkAndScanOnBind() async {
+    final permitted = await _localAudioService.hasPermission();
+    _hasPermission = permitted;
+    notifyListeners();
+    if (permitted) {
+      await scanDeviceMusic();
     }
-    return saved;
+  }
+
+  Future<bool> requestPermissionAndScan() async {
+    _scanError = null;
+    final granted = await _localAudioService.requestPermission();
+    _hasPermission = granted;
+    notifyListeners();
+    if (!granted) {
+      _scanError =
+          'Audio permission is required to list songs and folders from your device.';
+      notifyListeners();
+      return false;
+    }
+    await scanDeviceMusic();
+    return true;
+  }
+
+  Future<void> openAppSettings() => _localAudioService.openAppSettings();
+
+  Future<void> scanDeviceMusic() async {
+    final uid = _userId;
+    if (uid == null || _isScanning) return;
+
+    _isScanning = true;
+    _scanError = null;
+    notifyListeners();
+
+    try {
+      final permitted = await _localAudioService.hasPermission();
+      _hasPermission = permitted;
+      if (!permitted) {
+        _isScanning = false;
+        notifyListeners();
+        return;
+      }
+
+      final scanned = await _localAudioService.scanDeviceSongs(
+        userId: uid,
+        minDurationMs: _minDurationMs,
+      );
+      await _repository.replaceScannedSongs(uid, scanned);
+    } catch (e) {
+      _scanError = 'Could not scan device storage: $e';
+    } finally {
+      _isScanning = false;
+      notifyListeners();
+    }
   }
 
   Future<void> removeSong(String songId) async {
@@ -199,6 +257,11 @@ class LibraryProvider extends ChangeNotifier {
   Future<void> clearRecentlyPlayed() {
     final uid = _requireUserId();
     return _repository.clearRecentlyPlayed(uid);
+  }
+
+  Future<void> clearUserLibrary() {
+    final uid = _requireUserId();
+    return _repository.clearUserLibrary(uid);
   }
 
   String _requireUserId() {

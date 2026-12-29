@@ -1,0 +1,283 @@
+#include "dsp_modules.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace desibeats {
+
+void BassAndHarmonicEngine::prepare(double sampleRate) noexcept {
+  sampleRate_ = std::max(8000.0, sampleRate);
+  reset();
+}
+
+void BassAndHarmonicEngine::reset() noexcept {
+  crossover_.reset();
+  subShelf_.reset();
+  ultraPeak_.reset();
+  extraPeak_.reset();
+  clarityCut_.reset();
+  harmonicBandBp_.reset();
+  dcBlocker_.reset();
+  subOctaveLp_.reset();
+  punchEnvFast_ = 0.0f;
+  punchEnvSlow_ = 0.0f;
+  bassCompEnv_ = 0.0f;
+  prevMonoLow_ = 0.0f;
+  subFlipSignL_ = 1.0f;
+  subFlipSignR_ = 1.0f;
+  subEnv_ = 0.0f;
+}
+
+void BassAndHarmonicEngine::updateParameters(
+    const DspParameters& params,
+    bool immediate) noexcept {
+  bassEnabled_ = params.bassEnabled != 0;
+  bassMono_ = params.bassMonoEnabled != 0;
+  harmonicEnabled_ = params.harmonicBassEnabled != 0;
+
+  const double crossoverHz = std::clamp(
+      static_cast<double>(params.bassCrossoverHz), 55.0, 250.0);
+  const double rangeMaxHz = std::clamp(
+      static_cast<double>(params.bassRangeMaxHz), 75.0, 320.0);
+
+  crossover_.configure(sampleRate_, crossoverHz);
+
+  subShelf_.setTargetCoefficients(
+      BiquadFilter::design(
+          DSP_FILTER_LOW_SHELF, sampleRate_, 38.0, 0.707, params.subBassDb),
+      immediate);
+  ultraPeak_.setTargetCoefficients(
+      BiquadFilter::design(
+          DSP_FILTER_PEAK, sampleRate_, 60.0, 1.1, params.ultraBassDb),
+      immediate);
+  extraPeak_.setTargetCoefficients(
+      BiquadFilter::design(
+          DSP_FILTER_PEAK, sampleRate_, std::min(95.0, rangeMaxHz * 0.75), 1.0, params.extraBassDb),
+      immediate);
+  clarityCut_.setTargetCoefficients(
+      BiquadFilter::design(
+          DSP_FILTER_PEAK,
+          sampleRate_,
+          230.0,
+          1.35,
+          -std::clamp(params.bassClarity, 0.0f, 1.0f) * 5.0),
+      immediate);
+
+  harmonicBandBp_.setTargetCoefficients(
+      BiquadFilter::design(
+          DSP_FILTER_BAND_PASS,
+          sampleRate_,
+          std::clamp(rangeMaxHz * 0.9, 90.0, 280.0),
+          0.9,
+          0.0),
+      true);
+  dcBlocker_.setTargetCoefficients(
+      BiquadFilter::design(DSP_FILTER_HIGH_PASS, sampleRate_, 28.0, 0.707, 0.0),
+      true);
+  subOctaveLp_.setTargetCoefficients(
+      BiquadFilter::design(DSP_FILTER_LOW_PASS, sampleRate_, 85.0, 0.707, 0.0),
+      true);
+
+  punchAmount_ = std::clamp(params.punchBassIntensity, 0.0f, 1.0f);
+  bassCompAmount_ = std::clamp(params.bassCompressorAmount, 0.0f, 1.0f);
+  harmonicIntensity_ = std::clamp(params.harmonicIntensity, 0.0f, 1.0f);
+  subHarmonicAmount_ = std::clamp(params.subHarmonicAmount, 0.0f, 1.0f);
+  harmonicSaturation_ = std::clamp(params.harmonicSaturation, 0.0f, 1.0f);
+}
+
+void BassAndHarmonicEngine::processSample(float& l, float& r) noexcept {
+  if (!bassEnabled_ && !harmonicEnabled_) return;
+
+  float lowL = 0.0f, lowR = 0.0f;
+  float highL = 0.0f, highR = 0.0f;
+  crossover_.split(l, r, lowL, lowR, highL, highR);
+
+  // Bass Mono collapsing below crossover keeps sub phase-locked & speaker-safe
+  if (bassMono_) {
+    const float monoLow = 0.5f * (lowL + lowR);
+    lowL = monoLow;
+    lowR = monoLow;
+  }
+
+  if (bassEnabled_) {
+    subShelf_.processSample(lowL, lowR, 0.02f);
+    ultraPeak_.processSample(lowL, lowR, 0.02f);
+    extraPeak_.processSample(lowL, lowR, 0.02f);
+
+    // Dynamic bass transient punch detector (fast attack minus slow release)
+    if (punchAmount_ > 0.001f) {
+      const float envIn = 0.5f * (std::abs(lowL) + std::abs(lowR));
+      punchEnvFast_ = flushDenormal(0.95f * punchEnvFast_ + 0.05f * envIn);
+      punchEnvSlow_ = flushDenormal(0.9985f * punchEnvSlow_ + 0.0015f * envIn);
+      const float transient = std::max(0.0f, punchEnvFast_ - punchEnvSlow_);
+      const float punchGain = 1.0f + std::min(1.2f, transient * 4.5f * punchAmount_);
+      lowL *= punchGain;
+      lowR *= punchGain;
+    }
+
+    // Controlled bass compressor prevents boomy mud & clipping
+    if (bassCompAmount_ > 0.001f) {
+      const float peak = std::max(std::abs(lowL), std::abs(lowR));
+      const float c = peak > bassCompEnv_ ? 0.85f : 0.9992f;
+      bassCompEnv_ = flushDenormal(c * bassCompEnv_ + (1.0f - c) * peak);
+      const float threshold = 0.45f - bassCompAmount_ * 0.25f;
+      if (bassCompEnv_ > threshold) {
+        const float over = bassCompEnv_ / threshold;
+        const float compGain = std::pow(over, -0.55f * bassCompAmount_);
+        lowL *= compGain;
+        lowR *= compGain;
+      }
+    }
+  }
+
+  // Genuine psychoacoustic harmonic bass + sub-harmonic synthesis
+  float harmonicL = 0.0f;
+  float harmonicR = 0.0f;
+  if (harmonicEnabled_ && (harmonicIntensity_ > 0.001f || subHarmonicAmount_ > 0.001f)) {
+    // 1. Even (2nd) + Odd (3rd) harmonic synthesis on fundamental bass
+    const float drive = 1.0f + harmonicSaturation_ * 3.5f;
+    const float dL = std::tanh(lowL * drive);
+    const float dR = std::tanh(lowR * drive);
+
+    // 2nd harmonic: x^2 (with DC blocker below), 3rd harmonic: x^3
+    float h2L = dL * dL;
+    float h2R = dR * dR;
+    const float h3L = dL * dL * dL;
+    const float h3R = dR * dR * dR;
+
+    float synthL = (h2L * 0.65f + h3L * 0.35f) * harmonicIntensity_ * 0.75f;
+    float synthR = (h2R * 0.65f + h3R * 0.35f) * harmonicIntensity_ * 0.75f;
+
+    // Remove DC offset produced by quadratic 2nd-harmonic term
+    dcBlocker_.processSample(synthL, synthR, 1.0f);
+    harmonicBandBp_.processSample(synthL, synthR, 1.0f);
+
+    // 2. Sub-harmonic octave-down synthesizer via zero-crossing flip-flop + envelope follower
+    if (subHarmonicAmount_ > 0.001f) {
+      const float monoLow = 0.5f * (lowL + lowR);
+      if (prevMonoLow_ <= 0.0f && monoLow > 0.0f) {
+        subFlipSignL_ = -subFlipSignL_;
+        subFlipSignR_ = subFlipSignL_;
+      }
+      prevMonoLow_ = monoLow;
+      subEnv_ = flushDenormal(0.992f * subEnv_ + 0.008f * std::abs(monoLow));
+      float subL = subFlipSignL_ * subEnv_ * subHarmonicAmount_ * 0.6f;
+      float subR = subFlipSignR_ * subEnv_ * subHarmonicAmount_ * 0.6f;
+      subOctaveLp_.processSample(subL, subR, 1.0f);
+      synthL += subL;
+      synthR += subR;
+    }
+
+    harmonicL = synthL;
+    harmonicR = synthR;
+  }
+
+  // Transparent distortion protection on low band only above -1.5 dBFS headroom
+  auto protectClip = [](float x) noexcept {
+    constexpr float kKnee = 0.84f;
+    const float ax = std::abs(x);
+    if (ax <= kKnee) return x;
+    const float over = std::tanh((ax - kKnee) / (1.0f - kKnee)) * (1.0f - kKnee);
+    return x >= 0.0f ? (kKnee + over) : -(kKnee + over);
+  };
+  lowL = protectClip(lowL);
+  lowR = protectClip(lowR);
+
+  l = lowL + highL + harmonicL;
+  r = lowR + highR + harmonicR;
+
+  if (bassEnabled_) {
+    clarityCut_.processSample(l, r, 0.02f);
+  }
+}
+
+void VocalTrebleExciterModule::prepare(double sampleRate) noexcept {
+  sampleRate_ = std::max(8000.0, sampleRate);
+  reset();
+}
+
+void VocalTrebleExciterModule::reset() noexcept {
+  vocalMudTrim_.reset();
+  vocalPresence_.reset();
+  trebleAir_.reset();
+  trebleDetail_.reset();
+  exciterHpf_.reset();
+  exciterDcBlock_.reset();
+}
+
+void VocalTrebleExciterModule::updateParameters(
+    const DspParameters& params,
+    bool immediate) noexcept {
+  vocalEnabled_ = params.vocalEnabled != 0;
+  trebleEnabled_ = params.trebleEnabled != 0;
+  exciterEnabled_ = params.exciterEnabled != 0;
+
+  const double vocalClarity = std::clamp(params.vocalClarityAmount, 0.0f, 1.0f);
+  const double vocalEnhance = std::clamp(params.vocalEnhanceAmount, 0.0f, 1.0f);
+  vocalMudTrim_.setTargetCoefficients(
+      BiquadFilter::design(
+          DSP_FILTER_PEAK, sampleRate_, 290.0, 1.2, -vocalClarity * 3.5),
+      immediate);
+  vocalPresence_.setTargetCoefficients(
+      BiquadFilter::design(
+          DSP_FILTER_PEAK, sampleRate_, 2600.0, 0.9, vocalEnhance * 6.0),
+      immediate);
+
+  const double trebleDb = std::clamp(params.trebleEnhanceDb, -12.0f, 14.0f);
+  const double detail = std::clamp(params.highFreqDetail, 0.0f, 1.0f);
+  trebleAir_.setTargetCoefficients(
+      BiquadFilter::design(
+          DSP_FILTER_HIGH_SHELF, sampleRate_, 8500.0, 0.707, trebleDb),
+      immediate);
+  trebleDetail_.setTargetCoefficients(
+      BiquadFilter::design(
+          DSP_FILTER_PEAK, sampleRate_, 12000.0, 1.2, detail * 5.0),
+      immediate);
+
+  const double exciterHz = std::clamp(
+      static_cast<double>(params.exciterHighFreqHz), 1500.0, 10000.0);
+  exciterHpf_.setTargetCoefficients(
+      BiquadFilter::design(DSP_FILTER_HIGH_PASS, sampleRate_, exciterHz, 0.707, 0.0),
+      true);
+  exciterDcBlock_.setTargetCoefficients(
+      BiquadFilter::design(DSP_FILTER_HIGH_PASS, sampleRate_, 40.0, 0.707, 0.0),
+      true);
+
+  exciterIntensity_ = std::clamp(params.exciterIntensity, 0.0f, 1.0f);
+  exciterDrive_ = std::clamp(params.exciterDrive, 0.0f, 1.0f);
+  exciterWarmth_ = std::clamp(params.exciterWarmth, 0.0f, 1.0f);
+  exciterPresence_ = std::clamp(params.exciterPresence, 0.0f, 1.0f);
+}
+
+void VocalTrebleExciterModule::processSample(float& l, float& r) noexcept {
+  if (vocalEnabled_) {
+    vocalMudTrim_.processSample(l, r, 0.02f);
+    vocalPresence_.processSample(l, r, 0.02f);
+  }
+  if (trebleEnabled_) {
+    trebleAir_.processSample(l, r, 0.02f);
+    trebleDetail_.processSample(l, r, 0.02f);
+  }
+  if (exciterEnabled_ && exciterIntensity_ > 0.001f) {
+    float hiL = l;
+    float hiR = r;
+    exciterHpf_.processSample(hiL, hiR, 1.0f);
+
+    const float drive = 1.0f + exciterDrive_ * 4.0f;
+    const float satL = std::tanh(hiL * drive);
+    const float satR = std::tanh(hiR * drive);
+
+    // Warmth = 2nd harmonic asymmetry; Presence = 3rd harmonic sparkle
+    float exL = (satL * satL * 0.45f * exciterWarmth_) +
+                ((satL - hiL * 0.5f) * exciterPresence_);
+    float exR = (satR * satR * 0.45f * exciterWarmth_) +
+                ((satR - hiR * 0.5f) * exciterPresence_);
+
+    exciterDcBlock_.processSample(exL, exR, 1.0f);
+    const float mix = exciterIntensity_ * 0.35f;
+    l += exL * mix;
+    r += exR * mix;
+  }
+}
+
+}  // namespace desibeats

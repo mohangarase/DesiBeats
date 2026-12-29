@@ -79,7 +79,7 @@ class QueueSheet extends StatelessWidget {
                 ),
                 ListTile(
                   leading: ArtworkImage(
-                    imageUrl: currentSong.thumbnailUrl,
+                    imageUrl: currentSong.artworkPath,
                     size: 46,
                   ),
                   title: Text(
@@ -138,7 +138,7 @@ class QueueSheet extends StatelessWidget {
                             key: ValueKey('queue_${song.id}_$index'),
                             onTap: () => player.jumpToQueueIndex(index),
                             leading: ArtworkImage(
-                              imageUrl: song.thumbnailUrl,
+                              imageUrl: song.artworkPath,
                               size: 44,
                             ),
                             title: Text(

@@ -92,4 +92,12 @@ class FirebaseAuthRepository implements AuthRepository {
         .doc(fbUser.uid)
         .set({'displayName': trimmed}, SetOptions(merge: true));
   }
+
+  @override
+  Future<void> deleteAccount() async {
+    final fbUser = _auth.currentUser;
+    if (fbUser == null) return;
+    await _firestore.collection('users').doc(fbUser.uid).delete();
+    await fbUser.delete();
+  }
 }

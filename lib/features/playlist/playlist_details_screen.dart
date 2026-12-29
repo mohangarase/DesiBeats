@@ -305,7 +305,7 @@ class _PlaylistMosaicCover extends StatelessWidget {
   Widget build(BuildContext context) {
     if (songs.length < 4) {
       return ArtworkImage(
-        imageUrl: songs.isNotEmpty ? songs.first.thumbnailUrl : null,
+        imageUrl: songs.isNotEmpty ? songs.first.artworkPath : null,
         size: 162,
         borderRadius: 14,
         fallbackIcon: Icons.queue_music_rounded,
@@ -324,7 +324,7 @@ class _PlaylistMosaicCover extends StatelessWidget {
               .take(4)
               .map(
                 (s) => ArtworkImage(
-                  imageUrl: s.thumbnailUrl,
+                  imageUrl: s.artworkPath,
                   size: 81,
                   borderRadius: 0,
                 ),
@@ -399,7 +399,7 @@ class _AddSongsToPlaylistSheet extends StatelessWidget {
                               playlist?.songIds.contains(song.id) ?? false;
                           return ListTile(
                             leading: ArtworkImage(
-                              imageUrl: song.thumbnailUrl,
+                              imageUrl: song.artworkPath,
                               size: 46,
                             ),
                             title: Text(

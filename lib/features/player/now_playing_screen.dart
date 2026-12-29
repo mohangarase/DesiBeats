@@ -1,0 +1,393 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:provider/provider.dart';
+
+import '../../core/theme/app_colors.dart';
+import '../../core/utils/duration_formatter.dart';
+import '../../core/widgets/artwork_image.dart';
+import '../../core/widgets/track_options_sheet.dart';
+import '../../state/library_provider.dart';
+import '../../state/player_provider.dart';
+import 'queue_sheet.dart';
+
+class NowPlayingScreen extends StatefulWidget {
+  const NowPlayingScreen({super.key});
+
+  static Future<void> open(BuildContext context) {
+    return Navigator.of(context).push(
+      PageRouteBuilder<void>(
+        opaque: false,
+        transitionDuration: const Duration(milliseconds: 300),
+        reverseTransitionDuration: const Duration(milliseconds: 250),
+        pageBuilder: (_, _, _) => const NowPlayingScreen(),
+        transitionsBuilder: (_, animation, _, child) {
+          final slide = Tween<Offset>(
+            begin: const Offset(0, 1),
+            end: Offset.zero,
+          ).animate(
+            CurvedAnimation(parent: animation, curve: Curves.easeOutCubic),
+          );
+          return SlideTransition(position: slide, child: child);
+        },
+      ),
+    );
+  }
+
+  @override
+  State<NowPlayingScreen> createState() => _NowPlayingScreenState();
+}
+
+class _NowPlayingScreenState extends State<NowPlayingScreen> {
+  double? _dragSeconds;
+
+  @override
+  Widget build(BuildContext context) {
+    final player = context.watch<PlayerProvider>();
+    final library = context.watch<LibraryProvider>();
+    final song = player.currentSong;
+
+    if (song == null) {
+      return Scaffold(
+        backgroundColor: AppColors.backgroundBlack,
+        appBar: AppBar(
+          leading: IconButton(
+            icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 30),
+            onPressed: () => Navigator.of(context).pop(),
+          ),
+        ),
+        body: const Center(child: Text('No track selected')),
+      );
+    }
+
+    final liveSong = library.findSongById(song.id) ?? song;
+    final totalSeconds =
+        player.duration.inSeconds > 0 ? player.duration.inSeconds.toDouble() : 1.0;
+    final currentSeconds = (_dragSeconds ??
+            player.position.inSeconds.toDouble().clamp(0.0, totalSeconds))
+        .clamp(0.0, totalSeconds);
+
+    return Scaffold(
+      body: Container(
+        decoration: const BoxDecoration(
+          gradient: AppColors.nowPlayingGradient,
+        ),
+        child: SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
+            child: Column(
+              children: [
+                // Top Spotify-style header
+                Row(
+                  children: [
+                    IconButton(
+                      onPressed: () => Navigator.of(context).pop(),
+                      icon: const Icon(
+                        Icons.keyboard_arrow_down_rounded,
+                        size: 32,
+                      ),
+                    ),
+                    Expanded(
+                      child: Column(
+                        children: [
+                          Text(
+                            'PLAYING FROM PERSONAL LIBRARY',
+                            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                              color: AppColors.accentSoft,
+                              letterSpacing: 1.0,
+                              fontWeight: FontWeight.w700,
+                              fontSize: 10.5,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            'Music Only • Private Stream',
+                            style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                              color: AppColors.textPrimary,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      onPressed: () => showTrackOptionsSheet(context, liveSong),
+                      icon: const Icon(Icons.more_horiz_rounded),
+                    ),
+                  ],
+                ),
+                const Spacer(),
+                // Large rounded album artwork with smooth playing scale animation
+                AnimatedScale(
+                  scale: player.isPlaying ? 1.0 : 0.93,
+                  duration: const Duration(milliseconds: 350),
+                  curve: Curves.easeOutCubic,
+                  child: Container(
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(18),
+                      boxShadow: [
+                        BoxShadow(
+                          color: AppColors.midnightNavy.withValues(alpha: 0.85),
+                          blurRadius: 34,
+                          offset: const Offset(0, 18),
+                        ),
+                      ],
+                    ),
+                    child: LayoutBuilder(
+                      builder: (_, constraints) {
+                        final artSize = (constraints.maxWidth).clamp(220.0, 340.0);
+                        return ArtworkImage(
+                          imageUrl: liveSong.thumbnailUrl,
+                          size: artSize,
+                          borderRadius: 18,
+                        );
+                      },
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                // Compliant YouTube Embedded Player attribution badge
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: AppColors.oxfordBlue.withValues(alpha: 0.75),
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(color: AppColors.chipBorder),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(
+                        Icons.headphones_rounded,
+                        size: 14,
+                        color: AppColors.accentBright,
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        player.hasEmbeddedPlayer
+                            ? 'YouTube Embedded Audio Stream'
+                            : 'Preview Playback Mode',
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: AppColors.accentSoft,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (player.errorMessage != null) ...[
+                  const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: AppColors.error.withValues(alpha: 0.16),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: AppColors.error.withValues(alpha: 0.45),
+                      ),
+                    ),
+                    child: Text(
+                      player.errorMessage!,
+                      textAlign: TextAlign.center,
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: AppColors.textPrimary,
+                      ),
+                    ),
+                  ),
+                ],
+                const Spacer(),
+                // Title + Artist + Favourite Heart
+                Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            liveSong.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.headlineSmall,
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            liveSong.artist,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.bodyLarge?.copyWith(
+                              color: AppColors.textSecondary,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      onPressed: () async {
+                        await library.toggleFavourite(liveSong);
+                        player.syncSongsFromLibrary(library.songs);
+                      },
+                      icon: Icon(
+                        liveSong.isFavourite
+                            ? Icons.favorite_rounded
+                            : Icons.favorite_border_rounded,
+                        size: 28,
+                        color: liveSong.isFavourite
+                            ? AppColors.accentBright
+                            : AppColors.textSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                // Seek bar & timestamps
+                Slider(
+                  value: currentSeconds,
+                  min: 0,
+                  max: totalSeconds,
+                  onChanged: (v) => setState(() => _dragSeconds = v),
+                  onChangeEnd: (v) {
+                    setState(() => _dragSeconds = null);
+                    player.seekTo(Duration(seconds: v.round()));
+                  },
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        DurationFormatter.format(
+                          Duration(seconds: currentSeconds.round()),
+                        ),
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                      Text(
+                        DurationFormatter.format(player.duration),
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+                // Transport Controls
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    IconButton(
+                      onPressed: player.toggleShuffle,
+                      tooltip: 'Shuffle',
+                      icon: Icon(
+                        Icons.shuffle_rounded,
+                        color: player.shuffleEnabled
+                            ? AppColors.accentBright
+                            : AppColors.textSecondary,
+                      ),
+                    ),
+                    IconButton(
+                      onPressed: player.previous,
+                      iconSize: 38,
+                      icon: const Icon(Icons.skip_previous_rounded),
+                    ),
+                    GestureDetector(
+                      onTap: player.togglePlayPause,
+                      child: Container(
+                        width: 68,
+                        height: 68,
+                        decoration: const BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: AppColors.textPrimary,
+                        ),
+                        child: Center(
+                          child: player.isBuffering
+                              ? const SizedBox(
+                                  width: 26,
+                                  height: 26,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2.8,
+                                    color: AppColors.midnightNavy,
+                                  ),
+                                )
+                              : Icon(
+                                  player.isPlaying
+                                      ? Icons.pause_rounded
+                                      : Icons.play_arrow_rounded,
+                                  size: 38,
+                                  color: AppColors.midnightNavy,
+                                ),
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      onPressed: player.next,
+                      iconSize: 38,
+                      icon: const Icon(Icons.skip_next_rounded),
+                    ),
+                    IconButton(
+                      onPressed: player.cycleRepeatMode,
+                      tooltip: 'Repeat',
+                      icon: Icon(
+                        player.repeatMode == PlayerRepeatMode.one
+                            ? Icons.repeat_one_rounded
+                            : Icons.repeat_rounded,
+                        color: player.repeatMode != PlayerRepeatMode.off
+                            ? AppColors.accentBright
+                            : AppColors.textSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                // Bottom Utility Bar (Playlist, Queue, Copy Link)
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    IconButton(
+                      onPressed: () =>
+                          showPlaylistPickerSheet(context, liveSong),
+                      tooltip: 'Add to playlist',
+                      icon: const Icon(
+                        Icons.playlist_add_rounded,
+                        color: AppColors.textSecondary,
+                      ),
+                    ),
+                    IconButton(
+                      onPressed: () async {
+                        await Clipboard.setData(
+                          ClipboardData(text: liveSong.sourceUrl),
+                        );
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text('Music link copied to clipboard'),
+                            ),
+                          );
+                        }
+                      },
+                      tooltip: 'Copy music link',
+                      icon: const Icon(
+                        Icons.share_outlined,
+                        color: AppColors.textSecondary,
+                      ),
+                    ),
+                    IconButton(
+                      onPressed: () => showQueueSheet(context),
+                      tooltip: 'Queue',
+                      icon: const Icon(
+                        Icons.queue_music_rounded,
+                        color: AppColors.textSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

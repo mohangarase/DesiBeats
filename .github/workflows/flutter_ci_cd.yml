@@ -1,0 +1,81 @@
+name: Nocturne Music CI/CD
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+jobs:
+  build_and_release:
+    name: Build & Release Nocturne Android APK
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'zulu'
+          java-version: '17'
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          flutter-version: '3.44.0'
+          cache: true
+
+      - name: Extract Version from pubspec.yaml
+        id: extract_version
+        run: |
+          VERSION=$(grep '^version: ' pubspec.yaml | awk '{print $2}' | tr -d '\r')
+          echo "PROJECT_VERSION=$VERSION" >> $GITHUB_ENV
+          SAFE_TAG_VERSION=$(echo "$VERSION" | sed 's/+/-/g')
+          echo "SAFE_TAG_VERSION=$SAFE_TAG_VERSION" >> $GITHUB_ENV
+          echo "Extracted version: $VERSION"
+
+      - name: Flutter Pub Get
+        run: flutter pub get
+
+      - name: Run Flutter Analyze
+        run: flutter analyze --no-fatal-infos
+
+      - name: Run Flutter Tests
+        run: flutter test
+
+      - name: Build Android Release APK
+        run: |
+          flutter build apk --release \
+            --dart-define=YOUTUBE_API_KEY="${{ secrets.YOUTUBE_API_KEY }}" \
+            --dart-define=FIREBASE_API_KEY="${{ secrets.FIREBASE_API_KEY }}" \
+            --dart-define=FIREBASE_APP_ID="${{ secrets.FIREBASE_APP_ID }}" \
+            --dart-define=FIREBASE_MESSAGING_SENDER_ID="${{ secrets.FIREBASE_MESSAGING_SENDER_ID }}" \
+            --dart-define=FIREBASE_PROJECT_ID="${{ secrets.FIREBASE_PROJECT_ID }}"
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nocturne-android-release-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
+          retention-days: 14
+
+      - name: Create GitHub Release
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.SAFE_TAG_VERSION }}
+          name: Nocturne Music Android v${{ env.PROJECT_VERSION }}
+          body: "Nocturne Private Music App release v${{ env.PROJECT_VERSION }}"
+          files: build/app/outputs/flutter-apk/app-release.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

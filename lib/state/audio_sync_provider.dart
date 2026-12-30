@@ -13,6 +13,20 @@ import 'sync/connection_quality_monitor.dart';
 import 'sync/party_participant_manager.dart';
 import 'sync/party_security_manager.dart';
 
+class HotspotShareInfo {
+  const HotspotShareInfo({
+    required this.ssid,
+    required this.passphrase,
+    required this.ip,
+    required this.mode,
+  });
+
+  final String ssid;
+  final String passphrase;
+  final String ip;
+  final String mode;
+}
+
 /// Master coordinator for Local Multi-Device Audio Sync & Nearby Music Party.
 /// Delegates domain logic to focused managers:
 /// - [PartyParticipantManager] (group roster, DJ permissions, host transfer)
@@ -80,6 +94,7 @@ class AudioSyncProvider extends ChangeNotifier
   SyncPlaybackSnapshot _syncedSnapshot = const SyncPlaybackSnapshot();
   SyncDiagnostics _diagnostics = const SyncDiagnostics();
   SyncError? _lastError;
+  HotspotShareInfo? _hotspotShareInfo;
 
   // Core Sync Getters
   SyncRole get role => _role;
@@ -88,6 +103,7 @@ class AudioSyncProvider extends ChangeNotifier
   String get localDeviceId => _localDeviceId;
   String get localDeviceName => _localDeviceName;
   int get generation => _generation;
+  HotspotShareInfo? get hotspotShareInfo => _hotspotShareInfo;
   bool get isSessionActive =>
       _role != SyncRole.none && _status != SyncSessionStatus.idle;
   bool get isHost => _role == SyncRole.host;
@@ -194,6 +210,7 @@ class AudioSyncProvider extends ChangeNotifier
 
   Future<bool> _preparePermissionsAndEnvironment({
     required String actionOnResume,
+    bool forHost = false,
     bool isPrivate = false,
     String? pin,
     bool requireHostApproval = false,
@@ -201,7 +218,7 @@ class AudioSyncProvider extends ChangeNotifier
     if (!_transport.isSupportedPlatform) {
       _recordError(
         SyncErrorCode.unsupportedPlatform,
-        'Wi-Fi Direct audio sync requires Android hardware.',
+        'Wi-Fi Direct / Hotspot audio sync requires Android hardware.',
       );
       notifyListeners();
       return false;
@@ -213,12 +230,12 @@ class AudioSyncProvider extends ChangeNotifier
     if (!granted) {
       _recordError(
         SyncErrorCode.permissionDenied,
-        'Nearby Wi-Fi Direct permissions were denied. Please allow them to connect.',
+        'Nearby Wi-Fi permissions were denied. Please allow them to connect.',
       );
       notifyListeners();
       return false;
     }
-    final envState = await _transport.ensureSyncEnvironment();
+    final envState = await _transport.ensureSyncEnvironment(forHost: forHost);
     if (envState != 'ready') {
       _pendingResumeAction = actionOnResume;
       _pendingResumePrivate = isPrivate;
@@ -228,7 +245,7 @@ class AudioSyncProvider extends ChangeNotifier
         SyncErrorCode.connectionFailed,
         envState == 'location_prompted' || envState == 'location_off'
             ? 'Please turn ON Location so Android can scan nearby Wi-Fi devices.'
-            : 'Please turn ON Wi-Fi — connection will continue automatically.',
+            : 'Please turn ON Wi-Fi or Mobile Hotspot — connection will continue automatically.',
       );
       notifyListeners();
       return false;
@@ -266,12 +283,71 @@ class AudioSyncProvider extends ChangeNotifier
     _clearError();
     final ready = await _preparePermissionsAndEnvironment(
       actionOnResume: 'host',
+      forHost: true,
       isPrivate: isPrivate,
       pin: pin,
       requireHostApproval: requireHostApproval,
     );
     if (!ready) return false;
+    return _beginHostSessionInternal(
+      deviceName: deviceName,
+      isPrivate: isPrivate,
+      pin: pin,
+      requireHostApproval: requireHostApproval,
+      useLocalHotspot: false,
+    );
+  }
+
+  /// Starts an Android LocalOnlyHotspot host session directly inside the app
+  /// (or uses the phone's already-active Mobile Hotspot) so Receiver phone can
+  /// join this phone's Wi-Fi Hotspot without any router or internet.
+  Future<bool> startHotspotHostSession({
+    String? deviceName,
+    bool isPrivate = false,
+    String? pin,
+    bool requireHostApproval = false,
+  }) async {
+    _clearError();
+    if (!_transport.isSupportedPlatform) {
+      _recordError(
+        SyncErrorCode.unsupportedPlatform,
+        'Hotspot audio sync requires Android hardware.',
+      );
+      notifyListeners();
+      return false;
+    }
+    var granted = await _transport.hasPermissions();
+    if (!granted) {
+      granted = await _transport.requestPermissions();
+    }
+    if (!granted) {
+      _recordError(
+        SyncErrorCode.permissionDenied,
+        'Nearby Wi-Fi permission is required to start Hotspot Host.',
+      );
+      notifyListeners();
+      return false;
+    }
+    return _beginHostSessionInternal(
+      deviceName: deviceName,
+      isPrivate: isPrivate,
+      pin: pin,
+      requireHostApproval: requireHostApproval,
+      useLocalHotspot: true,
+    );
+  }
+
+  Future<bool> openWifiSettings() => _transport.openWifiSettings();
+
+  Future<bool> _beginHostSessionInternal({
+    String? deviceName,
+    required bool isPrivate,
+    String? pin,
+    required bool requireHostApproval,
+    required bool useLocalHotspot,
+  }) async {
     _stopAutoDiscoveryLoop();
+    _hotspotShareInfo = null;
 
     if (deviceName != null && deviceName.trim().isNotEmpty) {
       _localDeviceName = deviceName.trim();
@@ -306,10 +382,15 @@ class AudioSyncProvider extends ChangeNotifier
       ),
     );
 
-    final ok = await _transport.startHostSession(
-      sessionId: _sessionId,
-      deviceName: _localDeviceName,
-    );
+    final ok = useLocalHotspot
+        ? await _transport.startHotspotHostSession(
+            sessionId: _sessionId,
+            deviceName: _localDeviceName,
+          )
+        : await _transport.startHostSession(
+            sessionId: _sessionId,
+            deviceName: _localDeviceName,
+          );
     if (!ok) {
       _resetSessionState(status: SyncSessionStatus.idle);
       return false;
@@ -866,6 +947,7 @@ class AudioSyncProvider extends ChangeNotifier
   void _resetSessionState({required SyncSessionStatus status}) {
     _stopAutoDiscoveryLoop();
     _pendingResumeAction = null;
+    _hotspotShareInfo = null;
     _role = SyncRole.none;
     _status = status;
     _sessionId = '';
@@ -1026,6 +1108,15 @@ class AudioSyncProvider extends ChangeNotifier
     if (_disposed) return;
     final data = evt.data;
     switch (evt.event) {
+      case 'hotspot_credentials':
+        _hotspotShareInfo = HotspotShareInfo(
+          ssid: data['ssid'] as String? ?? 'Mobile Hotspot',
+          passphrase: data['passphrase'] as String? ?? '',
+          ip: data['ip'] as String? ?? '',
+          mode: data['mode'] as String? ?? 'hotspot',
+        );
+        notifyListeners();
+
       case 'peers_discovered':
         final rawList = (data['peers'] as List?) ?? const [];
         _discoveredPeers = rawList

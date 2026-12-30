@@ -100,8 +100,20 @@ class _FakeTransport implements AudioSyncTransport {
   @override
   Future<bool> requestPermissions() async => permissionsGranted;
 
+  bool lastEnsureForHost = false;
+  bool wifiSettingsOpened = false;
+
   @override
-  Future<String> ensureSyncEnvironment() async => 'ready';
+  Future<String> ensureSyncEnvironment({bool forHost = false}) async {
+    lastEnsureForHost = forHost;
+    return 'ready';
+  }
+
+  @override
+  Future<bool> openWifiSettings() async {
+    wifiSettingsOpened = true;
+    return true;
+  }
 
   @override
   Future<bool> startHostSession({
@@ -112,6 +124,29 @@ class _FakeTransport implements AudioSyncTransport {
     currentSessionId = sessionId;
     this.deviceName = deviceName;
     bus.activeHost = this;
+    emit('session_state', {
+      'state': 'host_active',
+      'sessionId': sessionId,
+      'role': 'host',
+    });
+    return true;
+  }
+
+  @override
+  Future<bool> startHotspotHostSession({
+    required String sessionId,
+    required String deviceName,
+  }) async {
+    currentRole = 'host';
+    currentSessionId = sessionId;
+    this.deviceName = deviceName;
+    bus.activeHost = this;
+    emit('hotspot_credentials', {
+      'ssid': 'DesiBeats_Hotspot',
+      'passphrase': 'db123456',
+      'ip': '192.168.49.1',
+      'mode': 'local_only_hotspot',
+    });
     emit('session_state', {
       'state': 'host_active',
       'sessionId': sessionId,
@@ -733,6 +768,37 @@ void main() {
       recvSync.dispose();
       hostPlayer.dispose();
       recv1Player.dispose();
+    },
+  );
+
+  test(
+    'Hotspot host session publishes SSID/password/IP credentials and ensures host-mode bypass',
+    () async {
+      final bus = _FakeSyncBus();
+      final hostTransport = _FakeTransport(bus, deviceId: 'h_hot', deviceName: 'Phone 1');
+      final hostSync = AudioSyncProvider(
+        transport: hostTransport,
+        localDeviceId: 'h_hot',
+        localDeviceName: 'Phone 1',
+      );
+
+      expect(await hostSync.startHostSession(), isTrue);
+      expect(hostTransport.lastEnsureForHost, isTrue);
+      await hostSync.endSession();
+
+      expect(await hostSync.startHotspotHostSession(), isTrue);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(hostSync.isHost, isTrue);
+      expect(hostSync.hotspotShareInfo?.ssid, 'DesiBeats_Hotspot');
+      expect(hostSync.hotspotShareInfo?.passphrase, 'db123456');
+      expect(hostSync.hotspotShareInfo?.ip, '192.168.49.1');
+
+      expect(await hostSync.openWifiSettings(), isTrue);
+      expect(hostTransport.wifiSettingsOpened, isTrue);
+
+      await hostSync.endSession();
+      expect(hostSync.hotspotShareInfo, isNull);
+      hostSync.dispose();
     },
   );
 }

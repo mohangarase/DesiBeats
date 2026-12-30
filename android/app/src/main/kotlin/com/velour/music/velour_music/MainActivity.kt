@@ -272,7 +272,11 @@ class MainActivity : FlutterActivity() {
             when (call.method) {
                 "hasPermissions" -> result.success(syncMgr.hasSyncPermissions())
                 "isWifiEnabled" -> result.success(syncMgr.isWifiEnabled())
-                "ensureSyncEnvironment" -> result.success(syncMgr.ensureWifiAndLocationReady(this))
+                "ensureSyncEnvironment" -> {
+                    val forHost = call.argument<Boolean>("forHost") ?: false
+                    result.success(syncMgr.ensureWifiAndLocationReady(this, forHost))
+                }
+                "openWifiSettings" -> result.success(syncMgr.openWifiSettings(this))
                 "requestPermissions" -> {
                     if (syncMgr.hasSyncPermissions()) {
                         result.success(true)
@@ -290,6 +294,11 @@ class MainActivity : FlutterActivity() {
                     val sessionId = call.argument<String>("sessionId") ?: ""
                     val deviceName = call.argument<String>("deviceName") ?: (Build.MODEL ?: "Host")
                     result.success(syncMgr.startHostSession(sessionId, deviceName))
+                }
+                "startHotspotHostSession" -> {
+                    val sessionId = call.argument<String>("sessionId") ?: ""
+                    val deviceName = call.argument<String>("deviceName") ?: (Build.MODEL ?: "Host")
+                    result.success(syncMgr.startHotspotHostSession(this, sessionId, deviceName))
                 }
                 "startReceiverStandby" -> {
                     val deviceName = call.argument<String>("deviceName") ?: (Build.MODEL ?: "Receiver")

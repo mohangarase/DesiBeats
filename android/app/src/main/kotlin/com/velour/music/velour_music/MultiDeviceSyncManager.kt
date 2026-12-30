@@ -9,6 +9,8 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.location.LocationManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
 import android.net.wifi.WpsInfo
 import android.net.wifi.p2p.WifiP2pConfig
@@ -30,6 +32,7 @@ import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.DatagramPacket
 import java.net.DatagramSocket
+import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
@@ -153,6 +156,7 @@ class MultiDeviceSyncManager(
     private val serviceListeners = CopyOnWriteArrayList<WifiP2pDnsSdServiceRequest>()
     private var pendingTargetConnectAddress: String? = null
     private var pendingTargetRoleForConnect: Role = Role.NONE
+    private var localOnlyHotspotReservation: WifiManager.LocalOnlyHotspotReservation? = null
 
     private val p2pReceiver = object : BroadcastReceiver() {
         @SuppressLint("MissingPermission")
@@ -163,7 +167,7 @@ class MultiDeviceSyncManager(
                         WifiP2pManager.EXTRA_WIFI_STATE,
                         WifiP2pManager.WIFI_P2P_STATE_DISABLED
                     )
-                    if (state != WifiP2pManager.WIFI_P2P_STATE_ENABLED) {
+                    if (state != WifiP2pManager.WIFI_P2P_STATE_ENABLED && !isHotspotActive()) {
                         emitError("CONNECTION_FAILED", "Wi-Fi Direct is disabled on this device.")
                     }
                 }
@@ -230,6 +234,83 @@ class MultiDeviceSyncManager(
         return wm?.isWifiEnabled == true
     }
 
+    fun isHotspotActive(): Boolean {
+        if (localOnlyHotspotReservation != null) return true
+        val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        val reflected = runCatching {
+            val method = wm?.javaClass?.getDeclaredMethod("isWifiApEnabled")
+            method?.isAccessible = true
+            (method?.invoke(wm) as? Boolean) == true
+        }.getOrDefault(false)
+        if (reflected) return true
+
+        val ifaces = runCatching { NetworkInterface.getNetworkInterfaces() }.getOrNull() ?: return false
+        val wifiOff = wm?.isWifiEnabled != true
+        while (ifaces.hasMoreElements()) {
+            val ni = ifaces.nextElement()
+            if (!ni.isUp || ni.isLoopback) continue
+            val name = ni.name.lowercase()
+            val isApIface = name.startsWith("ap") ||
+                name.startsWith("swlan") ||
+                name.startsWith("softap") ||
+                name == "wlan1" ||
+                name == "wlan2"
+            val isPotentialWifiAp = wifiOff && name.startsWith("wlan")
+            if (!isApIface && !isPotentialWifiAp) continue
+            val addrs = ni.inetAddresses
+            while (addrs.hasMoreElements()) {
+                val addr = addrs.nextElement()
+                if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    private fun getLocalHotspotOrLanIp(): String? {
+        val ifaces = runCatching { NetworkInterface.getNetworkInterfaces() }.getOrNull() ?: return null
+        var fallbackWlanIp: String? = null
+        while (ifaces.hasMoreElements()) {
+            val ni = ifaces.nextElement()
+            if (!ni.isUp || ni.isLoopback) continue
+            val name = ni.name.lowercase()
+            val isApIface = name.startsWith("ap") ||
+                name.startsWith("swlan") ||
+                name.startsWith("softap") ||
+                name == "wlan1" ||
+                name == "wlan2"
+            val isWlan = name.startsWith("wlan")
+            val addrs = ni.inetAddresses
+            while (addrs.hasMoreElements()) {
+                val addr = addrs.nextElement()
+                if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                    val host = addr.hostAddress ?: continue
+                    if (isApIface) return host
+                    if (isWlan && fallbackWlanIp == null) fallbackWlanIp = host
+                }
+            }
+        }
+        return fallbackWlanIp
+    }
+
+    fun openWifiSettings(activity: Activity?): Boolean {
+        if (activity == null) return false
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                activity.startActivity(Intent(Settings.Panel.ACTION_WIFI))
+            } else {
+                activity.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS))
+            }
+            true
+        }.getOrElse {
+            runCatching {
+                activity.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS))
+                true
+            }.getOrDefault(false)
+        }
+    }
+
     fun isLocationEnabledForSync(): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) return true
         val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
@@ -243,7 +324,10 @@ class MultiDeviceSyncManager(
     }
 
     @Suppress("DEPRECATION")
-    fun ensureWifiAndLocationReady(activity: Activity?): String {
+    fun ensureWifiAndLocationReady(activity: Activity?, forHost: Boolean = false): String {
+        if (forHost && isHotspotActive()) {
+            return "ready"
+        }
         val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
         if (wm != null && !wm.isWifiEnabled) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -300,7 +384,8 @@ class MultiDeviceSyncManager(
 
     @SuppressLint("MissingPermission")
     fun startHostSession(sessionId: String, deviceName: String): Boolean {
-        if (!hasSyncPermissions() || !ensureP2pInitialized()) {
+        val hotspotOn = isHotspotActive()
+        if (!hotspotOn && (!hasSyncPermissions() || !ensureP2pInitialized())) {
             emitError("CONNECTION_FAILED", "Wi-Fi Direct permission or hardware unavailable")
             return false
         }
@@ -316,14 +401,139 @@ class MultiDeviceSyncManager(
         startHostAudioBroadcaster()
         startHostBeaconThread()
 
-        val mgr = wifiP2pManager ?: return false
-        val ch = p2pChannel ?: return false
-        mgr.removeGroup(ch, object : WifiP2pManager.ActionListener {
-            override fun onSuccess() = createHostGroupAndService(mgr, ch)
-            override fun onFailure(reason: Int) = createHostGroupAndService(mgr, ch)
-        })
+        if (hotspotOn) {
+            val hostIp = getLocalHotspotOrLanIp() ?: "192.168.43.1"
+            emitEvent("hotspot_credentials", mapOf(
+                "ssid" to "Mobile Hotspot Active",
+                "passphrase" to "",
+                "ip" to hostIp,
+                "mode" to "system_hotspot"
+            ))
+        } else if (ensureP2pInitialized()) {
+            val mgr = wifiP2pManager
+            val ch = p2pChannel
+            if (mgr != null && ch != null) {
+                mgr.removeGroup(ch, object : WifiP2pManager.ActionListener {
+                    override fun onSuccess() = createHostGroupAndService(mgr, ch)
+                    override fun onFailure(reason: Int) = createHostGroupAndService(mgr, ch)
+                })
+            }
+        }
         nativeAudioEngine.setHostTapEnabled(true)
         emitSessionChanged("host_active")
+        return true
+    }
+
+    @SuppressLint("MissingPermission")
+    @Suppress("DEPRECATION")
+    fun startHotspotHostSession(
+        activity: Activity?,
+        sessionId: String,
+        deviceName: String
+    ): Boolean {
+        if (!hasSyncPermissions()) {
+            emitError("CONNECTION_FAILED", "Nearby Wi-Fi permission is required for Hotspot Host.")
+            return false
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            return startHostSession(sessionId, deviceName)
+        }
+        if (isHotspotActive()) {
+            return startHostSession(sessionId, deviceName)
+        }
+        if (!isLocationEnabledForSync()) {
+            if (activity != null) {
+                runCatching {
+                    activity.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+                }
+            }
+            emitError("CONNECTION_FAILED", "Turn ON Location briefly to create an in-app Wi-Fi Hotspot.")
+            return false
+        }
+        val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        if (wm == null) {
+            emitError("CONNECTION_FAILED", "Wi-Fi service unavailable on this device.")
+            return false
+        }
+
+        stopAllSessions(notifyRemote = false)
+        this.sessionId = sessionId.ifBlank { UUID.randomUUID().toString() }
+        this.sessionHash = this.sessionId.hashCode()
+        this.localDeviceName = deviceName.ifBlank { Build.MODEL ?: "DesiBeats Host" }
+        role.set(Role.HOST.ordinal)
+        trackGeneration.set(1)
+        udpSequence.set(0)
+
+        runCatching {
+            wm.startLocalOnlyHotspot(object : WifiManager.LocalOnlyHotspotCallback() {
+                override fun onStarted(reservation: WifiManager.LocalOnlyHotspotReservation) {
+                    if (role.get() != Role.HOST.ordinal) {
+                        runCatching { reservation.close() }
+                        return
+                    }
+                    localOnlyHotspotReservation = reservation
+                    val ssid: String
+                    val passphrase: String
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        val cfg = reservation.softApConfiguration
+                        ssid = cfg?.ssid ?: "DesiBeats-Hotspot"
+                        passphrase = cfg?.passphrase ?: ""
+                    } else {
+                        val cfg = reservation.wifiConfiguration
+                        ssid = cfg?.SSID ?: "DesiBeats-Hotspot"
+                        passphrase = cfg?.preSharedKey ?: ""
+                    }
+                    startTcpControlServer()
+                    startHostAudioBroadcaster()
+                    startHostBeaconThread()
+                    nativeAudioEngine.setHostTapEnabled(true)
+                    val hostIp = getLocalHotspotOrLanIp() ?: "192.168.49.1"
+                    emitEvent("hotspot_credentials", mapOf(
+                        "ssid" to ssid,
+                        "passphrase" to passphrase,
+                        "ip" to hostIp,
+                        "mode" to "local_only_hotspot"
+                    ))
+                    emitSessionChanged("host_active")
+                }
+
+                override fun onStopped() {
+                    localOnlyHotspotReservation = null
+                    if (role.get() == Role.HOST.ordinal) {
+                        stopAllSessions(notifyRemote = true)
+                    }
+                }
+
+                override fun onFailed(reason: Int) {
+                    if (reason == WifiManager.LocalOnlyHotspotCallback.ERROR_INCOMPATIBLE_MODE &&
+                        isHotspotActive()
+                    ) {
+                        startTcpControlServer()
+                        startHostAudioBroadcaster()
+                        startHostBeaconThread()
+                        nativeAudioEngine.setHostTapEnabled(true)
+                        val hostIp = getLocalHotspotOrLanIp() ?: "192.168.43.1"
+                        emitEvent("hotspot_credentials", mapOf(
+                            "ssid" to "Mobile Hotspot Active",
+                            "passphrase" to "",
+                            "ip" to hostIp,
+                            "mode" to "system_hotspot"
+                        ))
+                        emitSessionChanged("host_active")
+                        return
+                    }
+                    stopAllSessions(notifyRemote = false)
+                    emitError(
+                        "CONNECTION_FAILED",
+                        "Could not start in-app Hotspot (code=$reason). Turn ON Phone Mobile Hotspot manually and tap Start Host."
+                    )
+                }
+            }, mainHandler)
+        }.onFailure { err ->
+            stopAllSessions(notifyRemote = false)
+            emitError("CONNECTION_FAILED", "Hotspot start error: ${err.message}")
+            return false
+        }
         return true
     }
 
@@ -398,9 +608,9 @@ class MultiDeviceSyncManager(
 
     @SuppressLint("MissingPermission")
     fun discoverPeersAndServices(): Boolean {
+        probeHotspotGateway(getCandidateHotspotHostIps())
         if (!hasSyncPermissions() || !ensureP2pInitialized()) {
-            emitError("CONNECTION_FAILED", "Wi-Fi Direct permission missing for discovery")
-            return false
+            return discoveredPeers.isNotEmpty()
         }
         val mgr = wifiP2pManager ?: return false
         val ch = p2pChannel ?: return false
@@ -536,6 +746,7 @@ class MultiDeviceSyncManager(
         this.localDeviceName = deviceName.ifBlank { Build.MODEL ?: "DesiBeats Receiver" }
         role.set(Role.RECEIVER.ordinal)
         startReceiverBeaconListenerThread()
+        probeHotspotGateway(getCandidateHotspotHostIps())
         val mgr = wifiP2pManager
         val ch = p2pChannel
         if (mgr != null && ch != null) {
@@ -781,6 +992,8 @@ class MultiDeviceSyncManager(
         runCatching { receiverBeaconSocket?.close() }
         receiverBeaconSocket = null
         connectedHostAddress = null
+        runCatching { localOnlyHotspotReservation?.close() }
+        localOnlyHotspotReservation = null
 
         val mgr = wifiP2pManager
         val ch = p2pChannel
@@ -842,6 +1055,14 @@ class MultiDeviceSyncManager(
                     val msg = runCatching { JSONObject(line) }.getOrNull() ?: continue
                     val type = msg.optString("type")
                     when (type) {
+                        "HOST_PROBE" -> {
+                            sendJson(writer, JSONObject().apply {
+                                put("type", "HOST_PROBE_ACK")
+                                put("sessionId", sessionId)
+                                put("deviceName", localDeviceName)
+                            })
+                            break
+                        }
                         "JOIN_REQUEST" -> {
                             val reqId = msg.optString("requestId", UUID.randomUUID().toString())
                             val peerId = msg.optString("deviceId", fallbackId)
@@ -1499,6 +1720,108 @@ class MultiDeviceSyncManager(
             }
             runCatching { sock.close() }
         }, "DesiBeats-RecvBeacon").apply { start() }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun getCandidateHotspotHostIps(): List<InetAddress> {
+        val candidates = LinkedHashMap<String, InetAddress>()
+        fun addCandidate(addr: InetAddress?) {
+            if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                val host = addr.hostAddress ?: return
+                if (!host.startsWith("127.")) {
+                    candidates[host] = addr
+                }
+            }
+        }
+
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        if (cm != null) {
+            val networks = buildList {
+                cm.activeNetwork?.let { add(it) }
+                addAll(cm.allNetworks.toList())
+            }
+            for (net in networks) {
+                val caps = cm.getNetworkCapabilities(net)
+                val isWifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+                if (!isWifi && caps != null) continue
+                val lp = cm.getLinkProperties(net) ?: continue
+                for (route in lp.routes) {
+                    val gw = route.gateway
+                    if (gw is Inet4Address && !gw.isLoopbackAddress) {
+                        addCandidate(gw)
+                    }
+                }
+            }
+        }
+
+        val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        val gwInt = wm?.dhcpInfo?.gateway ?: 0
+        if (gwInt != 0) {
+            val bytes = byteArrayOf(
+                (gwInt and 0xff).toByte(),
+                ((gwInt shr 8) and 0xff).toByte(),
+                ((gwInt shr 16) and 0xff).toByte(),
+                ((gwInt shr 24) and 0xff).toByte()
+            )
+            addCandidate(runCatching { InetAddress.getByAddress(bytes) }.getOrNull())
+        }
+
+        val ifaces = runCatching { NetworkInterface.getNetworkInterfaces() }.getOrNull()
+        if (ifaces != null) {
+            while (ifaces.hasMoreElements()) {
+                val ni = ifaces.nextElement()
+                if (!ni.isUp || ni.isLoopback) continue
+                if (!ni.name.lowercase().startsWith("wlan")) continue
+                val addrs = ni.inetAddresses
+                while (addrs.hasMoreElements()) {
+                    val addr = addrs.nextElement()
+                    if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                        val b = addr.address
+                        if (b.size == 4) {
+                            val gwGuess = byteArrayOf(b[0], b[1], b[2], 1)
+                            addCandidate(runCatching { InetAddress.getByAddress(gwGuess) }.getOrNull())
+                        }
+                    }
+                }
+            }
+        }
+        return candidates.values.toList()
+    }
+
+    private fun probeHotspotGateway(addrs: List<InetAddress>) {
+        if (addrs.isEmpty() || role.get() != Role.RECEIVER.ordinal) return
+        Thread({
+            for (addr in addrs) {
+                if (role.get() != Role.RECEIVER.ordinal) break
+                val ip = addr.hostAddress ?: continue
+                runCatching {
+                    val sock = Socket()
+                    sock.connect(InetSocketAddress(addr, CONTROL_PORT), 1200)
+                    sock.soTimeout = 1200
+                    val writer = BufferedWriter(OutputStreamWriter(sock.getOutputStream()))
+                    val reader = BufferedReader(InputStreamReader(sock.getInputStream()))
+                    sendJson(writer, JSONObject().apply { put("type", "HOST_PROBE") })
+                    val line = reader.readLine()
+                    runCatching { sock.close() }
+                    if (line != null) {
+                        val resp = runCatching { JSONObject(line) }.getOrNull()
+                        if (resp != null && resp.optString("type") == "HOST_PROBE_ACK") {
+                            val sid = resp.optString("sessionId")
+                            val hostName = resp.optString("deviceName", "DesiBeats Host")
+                            val key = "lan:$ip"
+                            discoveredPeers[key] = PeerMetadata(
+                                deviceAddress = key,
+                                deviceName = "$hostName (Hotspot)",
+                                sessionId = sid,
+                                role = "host",
+                                p2pStatus = WifiP2pDevice.AVAILABLE
+                            )
+                            emitPeersSnapshot()
+                        }
+                    }
+                }
+            }
+        }, "DesiBeats-HotspotProbe").start()
     }
 
     private fun nowMicros(): Long = System.nanoTime() / 1000L

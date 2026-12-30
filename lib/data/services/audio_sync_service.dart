@@ -20,9 +20,15 @@ abstract class AudioSyncTransport {
 
   Future<bool> hasPermissions();
   Future<bool> requestPermissions();
-  Future<String> ensureSyncEnvironment();
+  Future<String> ensureSyncEnvironment({bool forHost = false});
+  Future<bool> openWifiSettings();
 
   Future<bool> startHostSession({
+    required String sessionId,
+    required String deviceName,
+  });
+
+  Future<bool> startHotspotHostSession({
     required String sessionId,
     required String deviceName,
   });
@@ -123,13 +129,25 @@ class MethodChannelAudioSyncTransport implements AudioSyncTransport {
   }
 
   @override
-  Future<String> ensureSyncEnvironment() async {
+  Future<String> ensureSyncEnvironment({bool forHost = false}) async {
     if (!isSupportedPlatform) return 'unsupported';
     try {
-      return await _channel.invokeMethod<String>('ensureSyncEnvironment') ??
+      return await _channel.invokeMethod<String>('ensureSyncEnvironment', {
+            'forHost': forHost,
+          }) ??
           'ready';
     } catch (_) {
       return 'ready';
+    }
+  }
+
+  @override
+  Future<bool> openWifiSettings() async {
+    if (!isSupportedPlatform) return false;
+    try {
+      return await _channel.invokeMethod<bool>('openWifiSettings') ?? false;
+    } catch (_) {
+      return false;
     }
   }
 
@@ -141,6 +159,23 @@ class MethodChannelAudioSyncTransport implements AudioSyncTransport {
     if (!isSupportedPlatform) return false;
     try {
       return await _channel.invokeMethod<bool>('startHostSession', {
+            'sessionId': sessionId,
+            'deviceName': deviceName,
+          }) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  @override
+  Future<bool> startHotspotHostSession({
+    required String sessionId,
+    required String deviceName,
+  }) async {
+    if (!isSupportedPlatform) return false;
+    try {
+      return await _channel.invokeMethod<bool>('startHotspotHostSession', {
             'sessionId': sessionId,
             'deviceName': deviceName,
           }) ??

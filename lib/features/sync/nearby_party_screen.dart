@@ -131,8 +131,8 @@ class _NearbyPartyScreenState extends State<NearbyPartyScreen> {
               : sync.status == SyncSessionStatus.receiverSynced
                   ? 'Connected to Host! Audio will play automatically here'
                   : sync.status == SyncSessionStatus.discovering
-                      ? 'Scanning nearby Wi-Fi / Hotspot / Wi-Fi Direct Hosts...'
-                      : 'Phone 1: tap Start Host • Phone 2: tap Connect (use same Wi-Fi/Hotspot or Wi-Fi Direct)',
+                      ? 'Scanning Hotspot Gateway & Wi-Fi Direct Hosts...'
+                      : 'No router needed! Use Mobile Hotspot, In-App Hotspot, or Wi-Fi Direct.',
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -161,6 +161,37 @@ class _NearbyPartyScreenState extends State<NearbyPartyScreen> {
                       ),
                     ),
                   ],
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        key: const ValueKey('party_start_hotspot_host_btn'),
+                        onPressed: () => sync.startHotspotHostSession(
+                          isPrivate: _isPrivateSession,
+                          pin: _pinController.text,
+                          requireHostApproval: _requireApproval,
+                        ),
+                        icon: const Icon(Icons.router_rounded, size: 18),
+                        label: const Text('Hotspot Host'),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        key: const ValueKey('party_open_wifi_btn'),
+                        onPressed: sync.openWifiSettings,
+                        icon: const Icon(Icons.wifi_rounded, size: 18),
+                        label: const Text('Wi-Fi Settings'),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                const Text(
+                  'Hotspot Sync: Phone 1 tap "Hotspot Host" (or turn on Phone Hotspot + "Start Host") → Phone 2 join that Hotspot in Wi-Fi Settings → tap "Connect".',
+                  style: TextStyle(fontSize: 11.5, color: AppColors.textSecondary),
                 ),
                 const SizedBox(height: 8),
                 TextButton.icon(
@@ -264,6 +295,71 @@ class _NearbyPartyScreenState extends State<NearbyPartyScreen> {
                       ],
                     ),
                   ),
+                if (sync.isHost && sync.hotspotShareInfo != null) ...[
+                  Container(
+                    width: double.infinity,
+                    margin: const EdgeInsets.only(bottom: 10),
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: AppColors.oxfordBlue,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: AppColors.accentBright.withValues(alpha: 0.45),
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            const Icon(
+                              Icons.wifi_tethering_rounded,
+                              size: 18,
+                              color: AppColors.accentBright,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                sync.hotspotShareInfo!.mode == 'local_only_hotspot'
+                                    ? 'In-App Hotspot Active'
+                                    : 'Mobile Hotspot Sync Active',
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  color: AppColors.textPrimary,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          'Wi-Fi Name (SSID): ${sync.hotspotShareInfo!.ssid}',
+                          style: const TextStyle(
+                            fontSize: 12.5,
+                            color: AppColors.textPrimary,
+                          ),
+                        ),
+                        if (sync.hotspotShareInfo!.passphrase.isNotEmpty)
+                          Text(
+                            'Password: ${sync.hotspotShareInfo!.passphrase}',
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                              color: AppColors.accentBright,
+                            ),
+                          ),
+                        if (sync.hotspotShareInfo!.ip.isNotEmpty)
+                          Text(
+                            'Host IP: ${sync.hotspotShareInfo!.ip} • Connect Receiver Wi-Fi to this Hotspot, then tap Connect.',
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              color: AppColors.textSecondary,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
                 if (sync.isHost && qrPayload != null && qrMatrix != null) ...[
                   Center(
                     child: Container(
@@ -314,7 +410,7 @@ class _NearbyPartyScreenState extends State<NearbyPartyScreen> {
                 ? const Padding(
                     padding: EdgeInsets.symmetric(vertical: 8),
                     child: Text(
-                      'Scanning nearby devices via Wi-Fi Direct...',
+                      'Scanning Hotspot Gateway & Wi-Fi Direct... Make sure Receiver is connected to Host Hotspot.',
                       style: TextStyle(color: AppColors.textSecondary, fontSize: 12.5),
                     ),
                   )

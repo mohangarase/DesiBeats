@@ -415,6 +415,7 @@ class _NearbyPartyScreenState extends State<NearbyPartyScreen> {
         ),
         const SizedBox(height: 12),
         if (!sync.isHost &&
+            sync.status != SyncSessionStatus.receiverSynced &&
             (nearbyDevices.isNotEmpty ||
                 sync.status == SyncSessionStatus.discovering ||
                 sync.status == SyncSessionStatus.connecting ||

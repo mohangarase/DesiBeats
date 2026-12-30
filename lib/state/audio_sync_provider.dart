@@ -963,6 +963,7 @@ class AudioSyncProvider extends ChangeNotifier
     _status = status;
     _sessionId = '';
     _generation = 1;
+    _discoveredPeers = const [];
     _connectedReceivers = const [];
     _pendingRequests.clear();
     _invitedDeviceIds.clear();

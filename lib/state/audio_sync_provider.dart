@@ -51,6 +51,11 @@ class AudioSyncProvider extends ChangeNotifier
   PlayerProvider? _player;
   List<Song> Function()? _librarySongsResolver;
   StreamSubscription<AudioSyncNativeEvent>? _eventSub;
+  Timer? _discoveryPollTimer;
+  String? _pendingResumeAction;
+  bool _pendingResumePrivate = false;
+  String? _pendingResumePin;
+  bool _pendingResumeRequireApproval = false;
   bool _lifecycleObserverAttached = false;
   bool _disposed = false;
 
@@ -94,6 +99,21 @@ class AudioSyncProvider extends ChangeNotifier
   List<SyncPeerDevice> get discoveredHosts => List.unmodifiable(
         _discoveredPeers.where((p) => p.role == SyncRole.host),
       );
+  List<SyncPeerDevice> get connectableNearbyDevices {
+    final sorted = _discoveredPeers
+        .where((p) => p.role != SyncRole.receiver)
+        .toList()
+      ..sort((a, b) {
+        final aHost = a.role == SyncRole.host ? 0 : 1;
+        final bHost = b.role == SyncRole.host ? 0 : 1;
+        if (aHost != bHost) return aHost.compareTo(bHost);
+        return a.deviceName.toLowerCase().compareTo(b.deviceName.toLowerCase());
+      });
+    return List.unmodifiable(sorted);
+  }
+  String? get statusHintMessage => _pendingResumeAction != null
+      ? 'Please enable Wi-Fi / Location — scanning will start automatically when you return.'
+      : null;
   List<SyncPeerDevice> get connectedReceivers =>
       List.unmodifiable(_connectedReceivers);
   List<SyncConnectionRequest> get pendingRequests =>
@@ -147,6 +167,22 @@ class AudioSyncProvider extends ChangeNotifier
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && _pendingResumeAction != null) {
+      final act = _pendingResumeAction;
+      _pendingResumeAction = null;
+      if (act == 'host') {
+        unawaited(
+          startHostSession(
+            isPrivate: _pendingResumePrivate,
+            pin: _pendingResumePin,
+            requireHostApproval: _pendingResumeRequireApproval,
+          ),
+        );
+      } else if (act == 'receiver_scan') {
+        unawaited(startSearchingHosts());
+      }
+      return;
+    }
     if (!isSessionActive) return;
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.inactive) {
@@ -154,6 +190,67 @@ class AudioSyncProvider extends ChangeNotifier
     } else if (state == AppLifecycleState.resumed) {
       unawaited(_transport.setAppBackgrounded(false));
     }
+  }
+
+  Future<bool> _preparePermissionsAndEnvironment({
+    required String actionOnResume,
+    bool isPrivate = false,
+    String? pin,
+    bool requireHostApproval = false,
+  }) async {
+    if (!_transport.isSupportedPlatform) {
+      _recordError(
+        SyncErrorCode.unsupportedPlatform,
+        'Wi-Fi Direct audio sync requires Android hardware.',
+      );
+      notifyListeners();
+      return false;
+    }
+    var granted = await _transport.hasPermissions();
+    if (!granted) {
+      granted = await _transport.requestPermissions();
+    }
+    if (!granted) {
+      _recordError(
+        SyncErrorCode.permissionDenied,
+        'Nearby Wi-Fi Direct permissions were denied. Please allow them to connect.',
+      );
+      notifyListeners();
+      return false;
+    }
+    final envState = await _transport.ensureSyncEnvironment();
+    if (envState != 'ready') {
+      _pendingResumeAction = actionOnResume;
+      _pendingResumePrivate = isPrivate;
+      _pendingResumePin = pin;
+      _pendingResumeRequireApproval = requireHostApproval;
+      _recordError(
+        SyncErrorCode.connectionFailed,
+        envState == 'location_prompted' || envState == 'location_off'
+            ? 'Please turn ON Location so Android can scan nearby Wi-Fi devices.'
+            : 'Please turn ON Wi-Fi — connection will continue automatically.',
+      );
+      notifyListeners();
+      return false;
+    }
+    _pendingResumeAction = null;
+    return true;
+  }
+
+  void _startAutoDiscoveryLoop() {
+    _discoveryPollTimer?.cancel();
+    _discoveryPollTimer = Timer.periodic(const Duration(seconds: 4), (_) {
+      if (_disposed || _status != SyncSessionStatus.discovering) {
+        _discoveryPollTimer?.cancel();
+        return;
+      }
+      unawaited(_transport.discoverPeers());
+    });
+  }
+
+  void _stopAutoDiscoveryLoop() {
+    _discoveryPollTimer?.cancel();
+    _discoveryPollTimer = null;
   }
 
   // ---------------------------------------------------------------------------
@@ -167,24 +264,14 @@ class AudioSyncProvider extends ChangeNotifier
     bool requireHostApproval = true,
   }) async {
     _clearError();
-    if (!_transport.isSupportedPlatform) {
-      _recordError(
-        SyncErrorCode.unsupportedPlatform,
-        'Wi-Fi Direct audio sync requires Android hardware.',
-      );
-      return false;
-    }
-    var granted = await _transport.hasPermissions();
-    if (!granted) {
-      granted = await _transport.requestPermissions();
-    }
-    if (!granted) {
-      _recordError(
-        SyncErrorCode.permissionDenied,
-        'Nearby Wi-Fi Direct permissions were denied.',
-      );
-      return false;
-    }
+    final ready = await _preparePermissionsAndEnvironment(
+      actionOnResume: 'host',
+      isPrivate: isPrivate,
+      pin: pin,
+      requireHostApproval: requireHostApproval,
+    );
+    if (!ready) return false;
+    _stopAutoDiscoveryLoop();
 
     if (deviceName != null && deviceName.trim().isNotEmpty) {
       _localDeviceName = deviceName.trim();
@@ -394,24 +481,10 @@ class AudioSyncProvider extends ChangeNotifier
 
   Future<bool> startSearchingHosts({String? deviceName}) async {
     _clearError();
-    if (!_transport.isSupportedPlatform) {
-      _recordError(
-        SyncErrorCode.unsupportedPlatform,
-        'Wi-Fi Direct receiver requires Android hardware.',
-      );
-      return false;
-    }
-    var granted = await _transport.hasPermissions();
-    if (!granted) {
-      granted = await _transport.requestPermissions();
-    }
-    if (!granted) {
-      _recordError(
-        SyncErrorCode.permissionDenied,
-        'Nearby Wi-Fi Direct permissions were denied.',
-      );
-      return false;
-    }
+    final ready = await _preparePermissionsAndEnvironment(
+      actionOnResume: 'receiver_scan',
+    );
+    if (!ready) return false;
 
     if (deviceName != null && deviceName.trim().isNotEmpty) {
       _localDeviceName = deviceName.trim();
@@ -431,6 +504,8 @@ class AudioSyncProvider extends ChangeNotifier
     if (!ok) {
       _role = SyncRole.none;
       _status = SyncSessionStatus.idle;
+    } else {
+      _startAutoDiscoveryLoop();
     }
     notifyListeners();
     return ok;
@@ -789,6 +864,8 @@ class AudioSyncProvider extends ChangeNotifier
   }
 
   void _resetSessionState({required SyncSessionStatus status}) {
+    _stopAutoDiscoveryLoop();
+    _pendingResumeAction = null;
     _role = SyncRole.none;
     _status = status;
     _sessionId = '';
@@ -1067,6 +1144,7 @@ class AudioSyncProvider extends ChangeNotifier
           _sessionId = nextSessionId;
         }
         if (nextStatus == SyncSessionStatus.receiverSynced) {
+          _stopAutoDiscoveryLoop();
           unawaited(_player?.stopLocalPlaybackForSyncReceiver());
         }
         notifyListeners();
@@ -1287,6 +1365,7 @@ class AudioSyncProvider extends ChangeNotifier
   @override
   void dispose() {
     _disposed = true;
+    _stopAutoDiscoveryLoop();
     if (_lifecycleObserverAttached) {
       WidgetsBinding.instance.removeObserver(this);
       _lifecycleObserverAttached = false;

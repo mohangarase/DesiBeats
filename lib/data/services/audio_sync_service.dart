@@ -20,6 +20,7 @@ abstract class AudioSyncTransport {
 
   Future<bool> hasPermissions();
   Future<bool> requestPermissions();
+  Future<String> ensureSyncEnvironment();
 
   Future<bool> startHostSession({
     required String sessionId,
@@ -118,6 +119,17 @@ class MethodChannelAudioSyncTransport implements AudioSyncTransport {
       return await _channel.invokeMethod<bool>('requestPermissions') ?? false;
     } catch (_) {
       return false;
+    }
+  }
+
+  @override
+  Future<String> ensureSyncEnvironment() async {
+    if (!isSupportedPlatform) return 'unsupported';
+    try {
+      return await _channel.invokeMethod<String>('ensureSyncEnvironment') ??
+          'ready';
+    } catch (_) {
+      return 'ready';
     }
   }
 

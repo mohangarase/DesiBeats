@@ -2,11 +2,14 @@ package com.velour.music.velour_music
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.location.LocationManager
+import android.net.wifi.WifiManager
 import android.net.wifi.WpsInfo
 import android.net.wifi.p2p.WifiP2pConfig
 import android.net.wifi.p2p.WifiP2pDevice
@@ -18,6 +21,7 @@ import android.net.wifi.p2p.nsd.WifiP2pDnsSdServiceRequest
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import androidx.core.content.ContextCompat
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -200,8 +204,60 @@ class MultiDeviceSyncManager(
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             arrayOf(Manifest.permission.NEARBY_WIFI_DEVICES)
         } else {
-            arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
+            arrayOf(
+                Manifest.permission.ACCESS_FINE_LOCATION,
+                Manifest.permission.ACCESS_COARSE_LOCATION
+            )
         }
+    }
+
+    fun isWifiEnabled(): Boolean {
+        val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        return wm?.isWifiEnabled == true
+    }
+
+    fun isLocationEnabledForSync(): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) return true
+        val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+            ?: return false
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            lm.isLocationEnabled
+        } else {
+            lm.isProviderEnabled(LocationManager.GPS_PROVIDER) ||
+                lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    fun ensureWifiAndLocationReady(activity: Activity?): String {
+        val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        if (wm != null && !wm.isWifiEnabled) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                if (activity != null) {
+                    runCatching {
+                        activity.startActivity(Intent(Settings.Panel.ACTION_WIFI))
+                    }.onFailure {
+                        runCatching { activity.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) }
+                    }
+                    return "wifi_prompted"
+                }
+            } else {
+                runCatching { wm.isWifiEnabled = true }
+                if (wm.isWifiEnabled) return "ready"
+            }
+            return "wifi_off"
+        }
+
+        if (!isLocationEnabledForSync()) {
+            if (activity != null) {
+                runCatching {
+                    activity.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+                }
+                return "location_prompted"
+            }
+            return "location_off"
+        }
+        return "ready"
     }
 
     private fun ensureP2pInitialized(): Boolean {

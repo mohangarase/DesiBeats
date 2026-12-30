@@ -271,6 +271,8 @@ class MainActivity : FlutterActivity() {
         syncChannel.setMethodCallHandler { call, result ->
             when (call.method) {
                 "hasPermissions" -> result.success(syncMgr.hasSyncPermissions())
+                "isWifiEnabled" -> result.success(syncMgr.isWifiEnabled())
+                "ensureSyncEnvironment" -> result.success(syncMgr.ensureWifiAndLocationReady(this))
                 "requestPermissions" -> {
                     if (syncMgr.hasSyncPermissions()) {
                         result.success(true)

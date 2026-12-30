@@ -29,6 +29,8 @@ class _NearbyPartyScreenState extends State<NearbyPartyScreen> {
   final TextEditingController _pinController = TextEditingController();
   final TextEditingController _qrInputController = TextEditingController();
   bool _isPrivateSession = false;
+  bool _requireApproval = false;
+  bool _showQrAndAdvanced = false;
 
   @override
   void dispose() {
@@ -115,40 +117,26 @@ class _NearbyPartyScreenState extends State<NearbyPartyScreen> {
   Widget _buildSessionTab(BuildContext context, AudioSyncProvider sync) {
     final qrPayload = sync.isHost ? sync.generateSessionQr() : null;
     final qrMatrix = qrPayload != null ? QrMatrix.encode(qrPayload.toUriString()) : null;
+    final nearbyDevices = sync.connectableNearbyDevices;
 
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
         _PartyCard(
-          title: 'Session Status',
-          subtitle: sync.isSessionActive
-              ? '${sync.isHost ? "HOST" : "RECEIVER"} • ID: ${sync.sessionId}'
-              : 'Not connected to any nearby party',
+          title: sync.isSessionActive
+              ? (sync.isHost ? 'Hosting Live Audio' : 'Receiver Audio Sync')
+              : '1-Tap Audio Sync',
+          subtitle: sync.isHost
+              ? 'Session ${sync.sessionId} • ${sync.connectedReceivers.length} device(s) synced'
+              : sync.status == SyncSessionStatus.receiverSynced
+                  ? 'Connected & playing Host audio live'
+                  : sync.status == SyncSessionStatus.discovering
+                      ? 'Scanning nearby Wi-Fi devices automatically...'
+                      : 'Tap Host on speaker phone, or Connect on other phones',
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               if (!sync.isSessionActive) ...[
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  value: _isPrivateSession,
-                  onChanged: (v) => setState(() => _isPrivateSession = v),
-                  activeThumbColor: AppColors.accentSoft,
-                  activeTrackColor: AppColors.steelAccent,
-                  title: const Text('Private Session (PIN Protected)'),
-                ),
-                if (_isPrivateSession)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 10),
-                    child: TextField(
-                      controller: _pinController,
-                      obscureText: true,
-                      decoration: const InputDecoration(
-                        labelText: 'Session PIN / Password',
-                        border: OutlineInputBorder(),
-                        isDense: true,
-                      ),
-                    ),
-                  ),
                 Row(
                   children: [
                     Expanded(
@@ -157,93 +145,212 @@ class _NearbyPartyScreenState extends State<NearbyPartyScreen> {
                         onPressed: () => sync.startHostSession(
                           isPrivate: _isPrivateSession,
                           pin: _pinController.text,
+                          requireHostApproval: _requireApproval,
                         ),
                         icon: const Icon(Icons.wifi_tethering_rounded),
-                        label: const Text('Start Host Party'),
+                        label: const Text('Start Host'),
                       ),
                     ),
                     const SizedBox(width: 10),
                     Expanded(
-                      child: OutlinedButton.icon(
+                      child: FilledButton.tonalIcon(
                         key: const ValueKey('party_search_hosts_btn'),
                         onPressed: () => sync.startSearchingHosts(),
-                        icon: const Icon(Icons.radar_rounded),
-                        label: const Text('Find Hosts'),
+                        icon: const Icon(Icons.wifi_find_rounded),
+                        label: const Text('Connect'),
                       ),
                     ),
                   ],
                 ),
-              ] else if (qrPayload != null && qrMatrix != null) ...[
-                Center(
-                  child: Container(
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      color: Colors.white,
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: CustomPaint(
-                      size: const Size(164, 164),
-                      painter: _QrPainter(qrMatrix),
-                    ),
-                  ),
-                ),
                 const SizedBox(height: 8),
-                Center(
-                  child: TextButton.icon(
-                    onPressed: () => Clipboard.setData(
-                      ClipboardData(text: qrPayload.toUriString()),
-                    ),
-                    icon: const Icon(Icons.copy_rounded, size: 16),
-                    label: const Text('Copy QR Invite Link'),
+                TextButton.icon(
+                  onPressed: () =>
+                      setState(() => _showQrAndAdvanced = !_showQrAndAdvanced),
+                  icon: Icon(
+                    _showQrAndAdvanced
+                        ? Icons.expand_less_rounded
+                        : Icons.tune_rounded,
+                    size: 16,
+                  ),
+                  label: Text(
+                    _showQrAndAdvanced
+                        ? 'Hide Private PIN & QR Options'
+                        : 'Private PIN / QR Join Options',
+                    style: const TextStyle(fontSize: 12),
                   ),
                 ),
+                if (_showQrAndAdvanced) ...[
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    value: _isPrivateSession,
+                    onChanged: (v) => setState(() {
+                      _isPrivateSession = v;
+                      if (v) _requireApproval = false;
+                    }),
+                    activeThumbColor: AppColors.accentSoft,
+                    activeTrackColor: AppColors.steelAccent,
+                    title: const Text('Private Session (PIN Protected)'),
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    value: _requireApproval,
+                    onChanged: (v) => setState(() => _requireApproval = v),
+                    activeThumbColor: AppColors.accentSoft,
+                    activeTrackColor: AppColors.steelAccent,
+                    title: const Text('Ask Host before joining'),
+                  ),
+                  if (_isPrivateSession)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: TextField(
+                        controller: _pinController,
+                        obscureText: true,
+                        decoration: const InputDecoration(
+                          labelText: 'Session PIN / Password',
+                          border: OutlineInputBorder(),
+                          isDense: true,
+                        ),
+                      ),
+                    ),
+                ],
+              ] else ...[
+                if (sync.isReceiver && sync.syncedSnapshot.trackTitle.isNotEmpty)
+                  Container(
+                    width: double.infinity,
+                    margin: const EdgeInsets.only(bottom: 10),
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: AppColors.oxfordBlue,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: AppColors.accentBright.withValues(alpha: 0.5),
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          sync.syncedSnapshot.isPlaying
+                              ? Icons.graphic_eq_rounded
+                              : Icons.pause_circle_outline_rounded,
+                          color: AppColors.accentBright,
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                sync.syncedSnapshot.trackTitle,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  color: AppColors.textPrimary,
+                                ),
+                              ),
+                              if (sync.syncedSnapshot.trackArtist.isNotEmpty)
+                                Text(
+                                  sync.syncedSnapshot.trackArtist,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    color: AppColors.textSecondary,
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                if (sync.isHost && qrPayload != null && qrMatrix != null) ...[
+                  Center(
+                    child: Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: CustomPaint(
+                        size: const Size(150, 150),
+                        painter: _QrPainter(qrMatrix),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Center(
+                    child: TextButton.icon(
+                      onPressed: () => Clipboard.setData(
+                        ClipboardData(text: qrPayload.toUriString()),
+                      ),
+                      icon: const Icon(Icons.copy_rounded, size: 16),
+                      label: const Text('Copy Invite Link'),
+                    ),
+                  ),
+                ],
+                if (sync.status == SyncSessionStatus.discovering)
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 6),
+                    child: LinearProgressIndicator(minHeight: 3),
+                  ),
               ],
             ],
           ),
         ),
         const SizedBox(height: 12),
-        if (!sync.isHost)
+        if (nearbyDevices.isNotEmpty || sync.status == SyncSessionStatus.discovering)
           _PartyCard(
-            title: 'Join by QR Code / Invite Token',
-            subtitle: 'Paste or scan a DesiBeats session QR link',
-            child: Column(
-              children: [
-                TextField(
-                  controller: _qrInputController,
-                  decoration: const InputDecoration(
-                    labelText: 'desibeats://sync?...',
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                TextField(
-                  controller: _pinController,
-                  obscureText: true,
-                  decoration: const InputDecoration(
-                    labelText: 'PIN (if private session)',
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                  ),
-                ),
-                const SizedBox(height: 10),
-                SizedBox(
-                  width: double.infinity,
-                  child: ElevatedButton.icon(
-                    key: const ValueKey('party_join_qr_btn'),
-                    onPressed: () => sync.joinSessionFromQr(
-                      rawQr: _qrInputController.text,
-                      pin: _pinController.text,
-                    ),
-                    icon: const Icon(Icons.qr_code_scanner_rounded),
-                    label: const Text('Join Session via QR'),
-                  ),
-                ),
-              ],
+            title: 'Nearby Devices (${nearbyDevices.length})',
+            subtitle: nearbyDevices.isEmpty
+                ? 'Searching nearby phones... make sure Wi-Fi is ON'
+                : 'Tap Connect on a device name to start audio sync',
+            trailing: IconButton(
+              icon: const Icon(Icons.refresh_rounded),
+              onPressed: sync.discoverNearbyDevices,
             ),
+            child: nearbyDevices.isEmpty
+                ? const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 8),
+                    child: Text(
+                      'Scanning nearby devices via Wi-Fi Direct...',
+                      style: TextStyle(color: AppColors.textSecondary, fontSize: 12.5),
+                    ),
+                  )
+                : Column(
+                    children: nearbyDevices.map((peer) {
+                      final isHostBadge = peer.role == SyncRole.host;
+                      return ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: Icon(
+                          isHostBadge
+                              ? Icons.cell_tower_rounded
+                              : Icons.smartphone_rounded,
+                          color: isHostBadge
+                              ? AppColors.accentBright
+                              : AppColors.accentSoft,
+                        ),
+                        title: Text(peer.deviceName),
+                        subtitle: Text(
+                          isHostBadge
+                              ? 'Host Ready • ${peer.sessionId ?? "Tap Connect"}'
+                              : 'Nearby Wi-Fi Direct Device',
+                        ),
+                        trailing: ElevatedButton(
+                          onPressed: () => sync.isHost
+                              ? sync.sendConnectionRequest(peer.deviceId)
+                              : sync.requestToJoinHost(
+                                  peer,
+                                  pin: _pinController.text,
+                                ),
+                          child: Text(sync.isHost ? 'Invite' : 'Connect'),
+                        ),
+                      );
+                    }).toList(),
+                  ),
           ),
-        const SizedBox(height: 12),
-        if (sync.pendingRequests.isNotEmpty)
+        if (sync.pendingRequests.isNotEmpty) ...[
+          const SizedBox(height: 12),
           _PartyCard(
             title: 'Pending Connection Requests',
             subtitle: '${sync.pendingRequests.length} waiting',
@@ -276,35 +383,39 @@ class _NearbyPartyScreenState extends State<NearbyPartyScreen> {
               }).toList(),
             ),
           ),
-        if (sync.discoveredPeers.isNotEmpty)
+        ],
+        if (!sync.isHost && _showQrAndAdvanced) ...[
+          const SizedBox(height: 12),
           _PartyCard(
-            title: 'Nearby DesiBeats Devices',
-            subtitle: '${sync.discoveredPeers.length} found via Wi-Fi Direct',
-            trailing: IconButton(
-              icon: const Icon(Icons.refresh_rounded),
-              onPressed: sync.discoverNearbyDevices,
-            ),
+            title: 'Join by QR Link',
+            subtitle: 'Paste a DesiBeats invite link',
             child: Column(
-              children: sync.discoveredPeers.map((peer) {
-                return ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: Icon(
-                    peer.role == SyncRole.host
-                        ? Icons.cell_tower_rounded
-                        : Icons.smartphone_rounded,
+              children: [
+                TextField(
+                  controller: _qrInputController,
+                  decoration: const InputDecoration(
+                    labelText: 'desibeats://sync?...',
+                    border: OutlineInputBorder(),
+                    isDense: true,
                   ),
-                  title: Text(peer.deviceName),
-                  subtitle: Text(peer.sessionId ?? 'Available'),
-                  trailing: ElevatedButton(
-                    onPressed: () => sync.isHost
-                        ? sync.sendConnectionRequest(peer.deviceId)
-                        : sync.requestToJoinHost(peer, pin: _pinController.text),
-                    child: Text(sync.isHost ? 'Invite' : 'Join'),
+                ),
+                const SizedBox(height: 10),
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton.icon(
+                    key: const ValueKey('party_join_qr_btn'),
+                    onPressed: () => sync.joinSessionFromQr(
+                      rawQr: _qrInputController.text,
+                      pin: _pinController.text,
+                    ),
+                    icon: const Icon(Icons.qr_code_scanner_rounded),
+                    label: const Text('Join Session via QR'),
                   ),
-                );
-              }).toList(),
+                ),
+              ],
             ),
           ),
+        ],
       ],
     );
   }

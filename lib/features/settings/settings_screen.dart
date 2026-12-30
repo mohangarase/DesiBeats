@@ -6,12 +6,14 @@ import '../../core/config/firebase_bootstrap.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/utils/duration_formatter.dart';
 import '../../core/widgets/confirm_dialog.dart';
+import '../../state/audio_sync_provider.dart';
 import '../../state/dsp_provider.dart';
 import '../../state/library_provider.dart';
 import '../../state/player_provider.dart';
 import '../../state/settings_provider.dart';
 import '../equalizer/dsp_studio_screen.dart';
 import '../player/widgets/sleep_timer_sheet.dart';
+import '../sync/nearby_party_screen.dart';
 
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key});
@@ -42,6 +44,7 @@ class SettingsScreen extends StatelessWidget {
     final library = context.watch<LibraryProvider>();
     final dsp = context.watch<DspProvider>();
     final player = context.watch<PlayerProvider>();
+    final sync = context.watch<AudioSyncProvider>();
 
     return Scaffold(
       appBar: AppBar(title: const Text('Settings')),
@@ -157,6 +160,25 @@ class SettingsScreen extends StatelessWidget {
                   ),
                   trailing: const Icon(Icons.chevron_right_rounded),
                   onTap: () => showSleepTimerSheet(context),
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: Icon(
+                    Icons.speaker_group_rounded,
+                    color: sync.isSessionActive
+                        ? AppColors.accentBright
+                        : AppColors.accentSoft,
+                  ),
+                  title: const Text('Multi-Device Audio Sync'),
+                  subtitle: Text(
+                    sync.isSessionActive
+                        ? (sync.isHost
+                            ? 'Host Active • ${sync.connectedReceivers.length} receiver(s)'
+                            : 'Receiver Connected')
+                        : 'Connect phones directly without playing music first',
+                  ),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => NearbyPartyScreen.open(context),
                 ),
                 const Divider(height: 1),
                 SwitchListTile(

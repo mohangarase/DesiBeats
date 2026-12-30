@@ -8,6 +8,7 @@ import '../../core/widgets/section_header.dart';
 import '../../core/widgets/track_card.dart';
 import '../../core/widgets/track_options_sheet.dart';
 import '../../domain/entities/song.dart';
+import '../../state/audio_sync_provider.dart';
 import '../../state/auth_provider.dart';
 import '../../state/library_provider.dart';
 import '../../state/player_provider.dart';
@@ -16,6 +17,7 @@ import '../favourites/favourites_screen.dart';
 import '../folders/folder_details_screen.dart';
 import '../profile/profile_screen.dart';
 import '../settings/settings_screen.dart';
+import '../sync/nearby_party_screen.dart';
 
 class HomeScreen extends StatelessWidget {
   const HomeScreen({
@@ -32,6 +34,7 @@ class HomeScreen extends StatelessWidget {
     final auth = context.watch<AuthProvider>();
     final library = context.watch<LibraryProvider>();
     final player = context.watch<PlayerProvider>();
+    final sync = context.watch<AudioSyncProvider>();
 
     final songs = library.songs;
     final folders = library.folders;
@@ -152,6 +155,12 @@ class HomeScreen extends StatelessWidget {
                     ),
                     const SizedBox(width: 8),
                     _CircleHeaderButton(
+                      icon: Icons.speaker_group_rounded,
+                      tooltip: 'Connect & Sync Audio',
+                      onTap: () => NearbyPartyScreen.open(context),
+                    ),
+                    const SizedBox(width: 8),
+                    _CircleHeaderButton(
                       icon: Icons.equalizer_rounded,
                       tooltip: 'DesiBeats DSP Equalizer',
                       onTap: () => DspStudioScreen.open(context),
@@ -201,13 +210,103 @@ class HomeScreen extends StatelessWidget {
             // Pill Search Bar + Glowing "Folders" Action Pill
             SliverToBoxAdapter(
               child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 22),
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
                 child: _PillSearchActionBar(
                   hintText: 'Search local songs, folders, artists...',
                   actionLabel: 'Folders',
                   actionIcon: Icons.folder_outlined,
                   onSearchTap: onNavigateToSearch,
                   onActionTap: onNavigateToFolders,
+                ),
+              ),
+            ),
+
+            // Direct 1-Tap Connect / Audio Sync banner (works without playing any track!)
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 18),
+                child: Material(
+                  color: AppColors.oxfordBlue.withValues(alpha: 0.72),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(16),
+                    side: BorderSide(
+                      color: sync.isSessionActive
+                          ? AppColors.accentBright.withValues(alpha: 0.7)
+                          : AppColors.steelBlue.withValues(alpha: 0.45),
+                    ),
+                  ),
+                  child: InkWell(
+                    key: const ValueKey('home_direct_sync_card'),
+                    borderRadius: BorderRadius.circular(16),
+                    onTap: () => NearbyPartyScreen.open(context),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 11,
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.speaker_group_rounded,
+                            color: sync.isSessionActive
+                                ? AppColors.accentBright
+                                : AppColors.accentSoft,
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  sync.isSessionActive
+                                      ? (sync.isHost
+                                          ? 'Hosting Audio Sync (${sync.connectedReceivers.length} connected)'
+                                          : 'Connected to Host Audio')
+                                      : 'Multi-Device Audio Sync',
+                                  style: const TextStyle(
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: AppColors.textPrimary,
+                                  ),
+                                ),
+                                Text(
+                                  sync.isSessionActive &&
+                                          sync.syncedSnapshot.trackTitle.isNotEmpty
+                                      ? 'Syncing: ${sync.syncedSnapshot.trackTitle}'
+                                      : 'Tap Connect to join as Receiver or Host',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 11.5,
+                                    color: AppColors.textSecondary,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: AppColors.steelAccent.withValues(alpha: 0.85),
+                              borderRadius: BorderRadius.circular(20),
+                            ),
+                            child: Text(
+                              sync.isSessionActive ? 'Open' : 'Connect',
+                              style: const TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
+                                color: AppColors.textPrimary,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
                 ),
               ),
             ),

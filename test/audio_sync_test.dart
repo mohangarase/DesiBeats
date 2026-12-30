@@ -101,6 +101,9 @@ class _FakeTransport implements AudioSyncTransport {
   Future<bool> requestPermissions() async => permissionsGranted;
 
   @override
+  Future<String> ensureSyncEnvironment() async => 'ready';
+
+  @override
   Future<bool> startHostSession({
     required String sessionId,
     required String deviceName,

@@ -1312,8 +1312,12 @@ class MultiDeviceSyncManager(
                         val dp = DatagramPacket(packetBytes, len, client.udpAddress, client.udpPort)
                         sock.send(dp)
                     }
-                } catch (_: Throwable) {
+                    if (readFrames < 480) {
+                        Thread.sleep(10)
+                    }
+                } catch (e: Throwable) {
                     if (hostRunning.get()) {
+                        android.util.Log.w("DesiBeatsSync", "Host UDP audio send error: ${e.message}")
                         Thread.sleep(12)
                     }
                 }

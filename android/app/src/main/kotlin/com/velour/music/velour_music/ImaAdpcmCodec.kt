@@ -10,7 +10,7 @@ import java.nio.ByteOrder
  */
 object AudioSyncPacketCodec {
     const val MAGIC: Int = 0x44425359 // "DBSY"
-    const val HEADER_BYTES: Int = 44
+    const val HEADER_BYTES: Int = 48
     const val FLAG_ADPCM: Byte = 0x01
 
     private val INDEX_TABLE = intArrayOf(

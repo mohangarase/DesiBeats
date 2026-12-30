@@ -31,6 +31,22 @@ class _NearbyPartyScreenState extends State<NearbyPartyScreen> {
   bool _isPrivateSession = false;
   bool _requireApproval = false;
   bool _showQrAndAdvanced = false;
+  bool _isRefreshingDevices = false;
+
+  Future<void> _refreshNearbyDevices(AudioSyncProvider sync) async {
+    if (_isRefreshingDevices) return;
+    setState(() => _isRefreshingDevices = true);
+    try {
+      await Future.wait([
+        sync.discoverNearbyDevices(),
+        Future<void>.delayed(const Duration(milliseconds: 900)),
+      ]);
+    } finally {
+      if (mounted) {
+        setState(() => _isRefreshingDevices = false);
+      }
+    }
+  }
 
   @override
   void dispose() {
@@ -53,11 +69,38 @@ class _NearbyPartyScreenState extends State<NearbyPartyScreen> {
           title: const Text('Nearby Music Party'),
           actions: [
             if (sync.isSessionActive)
-              TextButton.icon(
-                key: const ValueKey('party_end_session_btn'),
-                onPressed: sync.endSession,
-                icon: const Icon(Icons.power_settings_new_rounded, size: 18),
-                label: Text(sync.isHost ? 'End' : 'Leave'),
+              Padding(
+                padding: const EdgeInsets.only(right: 10),
+                child: TextButton.icon(
+                  key: const ValueKey('party_end_session_btn'),
+                  onPressed: sync.endSession,
+                  style: TextButton.styleFrom(
+                    foregroundColor: AppColors.textPrimary,
+                    backgroundColor: AppColors.error.withValues(alpha: 0.24),
+                    side: BorderSide(
+                      color: AppColors.error.withValues(alpha: 0.8),
+                    ),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 6,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                  ),
+                  icon: const Icon(
+                    Icons.power_settings_new_rounded,
+                    size: 18,
+                    color: AppColors.error,
+                  ),
+                  label: Text(
+                    sync.isHost ? 'End' : 'Leave',
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.textPrimary,
+                    ),
+                  ),
+                ),
               ),
           ],
           bottom: const TabBar(
@@ -378,23 +421,42 @@ class _NearbyPartyScreenState extends State<NearbyPartyScreen> {
                 sync.status == SyncSessionStatus.awaitingApproval))
           _PartyCard(
             title: 'Nearby Devices (${nearbyDevices.length})',
-            subtitle: nearbyDevices.isEmpty
-                ? 'Searching nearby phones via Wi-Fi Direct... keep Host screen open'
-                : 'Tap Connect on Host phone name to start audio sync',
+            subtitle: _isRefreshingDevices
+                ? 'Refreshing nearby devices...'
+                : nearbyDevices.isEmpty
+                    ? 'Searching nearby phones via Wi-Fi Direct... keep Host screen open'
+                    : 'Tap Connect on Host phone name to start audio sync',
             trailing: IconButton(
-              icon: const Icon(Icons.refresh_rounded),
-              onPressed: sync.discoverNearbyDevices,
+              key: const ValueKey('party_refresh_devices_btn'),
+              onPressed: _isRefreshingDevices
+                  ? null
+                  : () => _refreshNearbyDevices(sync),
+              icon: _isRefreshingDevices
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2.2),
+                    )
+                  : const Icon(Icons.refresh_rounded),
             ),
-            child: nearbyDevices.isEmpty
-                ? const Padding(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (_isRefreshingDevices)
+                  const Padding(
+                    padding: EdgeInsets.only(bottom: 8),
+                    child: LinearProgressIndicator(minHeight: 2.5),
+                  ),
+                if (nearbyDevices.isEmpty)
+                  const Padding(
                     padding: EdgeInsets.symmetric(vertical: 8),
                     child: Text(
                       'Scanning Hotspot Gateway & Wi-Fi Direct... Make sure Receiver is connected to Host Hotspot.',
                       style: TextStyle(color: AppColors.textSecondary, fontSize: 12.5),
                     ),
                   )
-                : Column(
-                    children: nearbyDevices.map((peer) {
+                else
+                  ...nearbyDevices.map((peer) {
                       final isHostBadge = peer.role == SyncRole.host;
                       final isConnectingThisPeer = !sync.isHost &&
                           sync.connectingDeviceId == peer.deviceId &&
@@ -453,36 +515,122 @@ class _NearbyPartyScreenState extends State<NearbyPartyScreen> {
                               : Text(sync.isHost ? 'Invite' : 'Connect'),
                         ),
                       );
-                    }).toList(),
-                  ),
+                    }),
+              ],
+            ),
           ),
         if (sync.pendingRequests.isNotEmpty) ...[
           const SizedBox(height: 12),
           _PartyCard(
-            title: 'Pending Connection Requests',
-            subtitle: '${sync.pendingRequests.length} waiting',
+            title: 'Connection Requests (${sync.pendingRequests.length})',
+            subtitle: 'Allow or decline devices trying to sync with your audio',
             child: Column(
               children: sync.pendingRequests.map((req) {
-                return ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(req.deviceName),
-                  subtitle: Text(
-                    req.isHostInvite ? 'Host Invite' : 'Join Request',
+                return Container(
+                  margin: const EdgeInsets.only(bottom: 10),
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: AppColors.oxfordBlue.withValues(alpha: 0.78),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: AppColors.accentBright.withValues(alpha: 0.35),
+                    ),
                   ),
-                  trailing: Row(
-                    mainAxisSize: MainAxisSize.min,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      IconButton(
-                        icon: const Icon(Icons.check_circle, color: Colors.greenAccent),
-                        onPressed: () => req.isHostInvite
-                            ? sync.respondToHostInvite(req.requestId, accept: true)
-                            : sync.respondToIncomingJoinRequest(req.requestId, accept: true),
+                      Row(
+                        children: [
+                          Container(
+                            width: 40,
+                            height: 40,
+                            decoration: BoxDecoration(
+                              color: AppColors.steelBlue.withValues(alpha: 0.45),
+                              shape: BoxShape.circle,
+                            ),
+                            child: const Icon(
+                              Icons.devices_rounded,
+                              color: AppColors.accentBright,
+                              size: 20,
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  req.deviceName,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w700,
+                                    color: AppColors.textPrimary,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  req.isHostInvite
+                                      ? 'Host invited you to listen together'
+                                      : 'Wants to join live audio sync',
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    color: AppColors.textSecondary,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
                       ),
-                      IconButton(
-                        icon: const Icon(Icons.cancel, color: AppColors.error),
-                        onPressed: () => req.isHostInvite
-                            ? sync.respondToHostInvite(req.requestId, accept: false)
-                            : sync.respondToIncomingJoinRequest(req.requestId, accept: false),
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: () => req.isHostInvite
+                                  ? sync.respondToHostInvite(req.requestId, accept: false)
+                                  : sync.respondToIncomingJoinRequest(req.requestId, accept: false),
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: AppColors.error,
+                                side: BorderSide(
+                                  color: AppColors.error.withValues(alpha: 0.75),
+                                ),
+                                padding: const EdgeInsets.symmetric(vertical: 10),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                              ),
+                              icon: const Icon(Icons.close_rounded, size: 18),
+                              label: const Text(
+                                'Reject',
+                                style: TextStyle(fontWeight: FontWeight.w700),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: ElevatedButton.icon(
+                              onPressed: () => req.isHostInvite
+                                  ? sync.respondToHostInvite(req.requestId, accept: true)
+                                  : sync.respondToIncomingJoinRequest(req.requestId, accept: true),
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: AppColors.success,
+                                foregroundColor: AppColors.midnightNavy,
+                                padding: const EdgeInsets.symmetric(vertical: 10),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                              ),
+                              icon: const Icon(Icons.check_rounded, size: 18),
+                              label: const Text(
+                                'Accept',
+                                style: TextStyle(fontWeight: FontWeight.w700),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ],
                   ),

@@ -43,6 +43,7 @@ import java.net.Socket
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -97,6 +98,9 @@ class MultiDeviceSyncManager(
     )
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val netWriteExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "DesiBeats-NetWrite").apply { isDaemon = true }
+    }
     private val wifiP2pManager =
         context.getSystemService(Context.WIFI_P2P_SERVICE) as? WifiP2pManager
     private var p2pChannel: WifiP2pManager.Channel? = null
@@ -877,7 +881,7 @@ class MultiDeviceSyncManager(
                     put("accepted", false)
                     put("reason", "Rejected by host")
                 })
-                runCatching { pending.socket.close() }
+                netWriteExecutor.execute { runCatching { pending.socket.close() } }
             }
         } else if (role.get() == Role.RECEIVER.ordinal) {
             val writer = receiverTcpWriter ?: return
@@ -902,7 +906,7 @@ class MultiDeviceSyncManager(
             put("type", "REMOVED")
             put("sessionId", sessionId)
         })
-        runCatching { client.socket.close() }
+        netWriteExecutor.execute { runCatching { client.socket.close() } }
         emitConnectedReceivers()
     }
 
@@ -1059,10 +1063,15 @@ class MultiDeviceSyncManager(
         hostUdpSocket = null
         runCatching { hostBeaconSocket?.close() }
         hostBeaconSocket = null
-        receiversById.values.forEach { runCatching { it.socket.close() } }
+        val socketsToClose = receiversById.values.map { it.socket }
         receiversById.clear()
         pendingIncomingRequests.clear()
         pendingOutgoingInvites.clear()
+        if (socketsToClose.isNotEmpty()) {
+            netWriteExecutor.execute {
+                socketsToClose.forEach { runCatching { it.close() } }
+            }
+        }
 
         runCatching { receiverTcpSocket?.close() }
         receiverTcpSocket = null
@@ -1964,12 +1973,20 @@ class MultiDeviceSyncManager(
     }
 
     private fun sendJson(writer: BufferedWriter, json: JSONObject) {
-        synchronized(writer) {
-            runCatching {
-                writer.write(json.toString())
-                writer.newLine()
-                writer.flush()
+        val payload = json.toString()
+        val writeTask = Runnable {
+            synchronized(writer) {
+                runCatching {
+                    writer.write(payload)
+                    writer.newLine()
+                    writer.flush()
+                }
             }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            netWriteExecutor.execute(writeTask)
+        } else {
+            writeTask.run()
         }
     }
 

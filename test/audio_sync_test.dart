@@ -102,11 +102,12 @@ class _FakeTransport implements AudioSyncTransport {
 
   bool lastEnsureForHost = false;
   bool wifiSettingsOpened = false;
+  String ensureState = 'ready';
 
   @override
   Future<String> ensureSyncEnvironment({bool forHost = false}) async {
     lastEnsureForHost = forHost;
-    return 'ready';
+    return ensureState;
   }
 
   @override
@@ -798,6 +799,15 @@ void main() {
 
       await hostSync.endSession();
       expect(hostSync.hotspotShareInfo, isNull);
+
+      hostTransport.ensureState = 'hotspot_prompted';
+      expect(await hostSync.startHostSession(), isFalse);
+      expect(hostSync.lastError?.message, contains('Mobile Hotspot'));
+
+      hostTransport.ensureState = 'wifi_prompted';
+      expect(await hostSync.startSearchingHosts(), isFalse);
+      expect(hostSync.lastError?.message, contains('Wi-Fi is OFF'));
+
       hostSync.dispose();
     },
   );

@@ -130,9 +130,13 @@ class _NearbyPartyScreenState extends State<NearbyPartyScreen> {
               ? 'Session ${sync.sessionId} • Play any song on this phone, receivers will auto-sync (${sync.connectedReceivers.length} connected)'
               : sync.status == SyncSessionStatus.receiverSynced
                   ? 'Connected to Host! Audio will play automatically here'
-                  : sync.status == SyncSessionStatus.discovering
-                      ? 'Scanning Hotspot Gateway & Wi-Fi Direct Hosts...'
-                      : 'No router needed! Use Mobile Hotspot, In-App Hotspot, or Wi-Fi Direct.',
+                  : sync.status == SyncSessionStatus.awaitingApproval
+                      ? 'Request sent! Waiting for Host to accept...'
+                      : sync.status == SyncSessionStatus.connecting
+                          ? 'Connecting to Host...'
+                          : sync.status == SyncSessionStatus.discovering
+                              ? 'Scanning Hotspot Gateway & Wi-Fi Direct Hosts...'
+                              : 'Phone 1: turn ON Hotspot & tap Start Host • Phone 2: connect Wi-Fi & tap Connect.',
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -161,37 +165,6 @@ class _NearbyPartyScreenState extends State<NearbyPartyScreen> {
                       ),
                     ),
                   ],
-                ),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        key: const ValueKey('party_start_hotspot_host_btn'),
-                        onPressed: () => sync.startHotspotHostSession(
-                          isPrivate: _isPrivateSession,
-                          pin: _pinController.text,
-                          requireHostApproval: _requireApproval,
-                        ),
-                        icon: const Icon(Icons.router_rounded, size: 18),
-                        label: const Text('Hotspot Host'),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        key: const ValueKey('party_open_wifi_btn'),
-                        onPressed: sync.openWifiSettings,
-                        icon: const Icon(Icons.wifi_rounded, size: 18),
-                        label: const Text('Wi-Fi Settings'),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                const Text(
-                  'Hotspot Sync: Phone 1 tap "Hotspot Host" (or turn on Phone Hotspot + "Start Host") → Phone 2 join that Hotspot in Wi-Fi Settings → tap "Connect".',
-                  style: TextStyle(fontSize: 11.5, color: AppColors.textSecondary),
                 ),
                 const SizedBox(height: 8),
                 TextButton.icon(
@@ -385,7 +358,10 @@ class _NearbyPartyScreenState extends State<NearbyPartyScreen> {
                     ),
                   ),
                 ],
-                if (sync.status == SyncSessionStatus.discovering)
+                if (sync.status == SyncSessionStatus.discovering ||
+                    sync.status == SyncSessionStatus.connecting ||
+                    sync.status == SyncSessionStatus.awaitingApproval ||
+                    sync.status == SyncSessionStatus.reconnecting)
                   const Padding(
                     padding: EdgeInsets.symmetric(vertical: 6),
                     child: LinearProgressIndicator(minHeight: 3),
@@ -396,7 +372,10 @@ class _NearbyPartyScreenState extends State<NearbyPartyScreen> {
         ),
         const SizedBox(height: 12),
         if (!sync.isHost &&
-            (nearbyDevices.isNotEmpty || sync.status == SyncSessionStatus.discovering))
+            (nearbyDevices.isNotEmpty ||
+                sync.status == SyncSessionStatus.discovering ||
+                sync.status == SyncSessionStatus.connecting ||
+                sync.status == SyncSessionStatus.awaitingApproval))
           _PartyCard(
             title: 'Nearby Devices (${nearbyDevices.length})',
             subtitle: nearbyDevices.isEmpty
@@ -417,6 +396,12 @@ class _NearbyPartyScreenState extends State<NearbyPartyScreen> {
                 : Column(
                     children: nearbyDevices.map((peer) {
                       final isHostBadge = peer.role == SyncRole.host;
+                      final isConnectingThisPeer = !sync.isHost &&
+                          sync.connectingDeviceId == peer.deviceId &&
+                          (sync.status == SyncSessionStatus.connecting ||
+                              sync.status == SyncSessionStatus.awaitingApproval);
+                      final isWaitingApproval =
+                          sync.status == SyncSessionStatus.awaitingApproval;
                       return ListTile(
                         contentPadding: EdgeInsets.zero,
                         leading: Icon(
@@ -429,18 +414,43 @@ class _NearbyPartyScreenState extends State<NearbyPartyScreen> {
                         ),
                         title: Text(peer.deviceName),
                         subtitle: Text(
-                          isHostBadge
-                              ? 'Host Ready • ${peer.sessionId ?? "Tap Connect"}'
-                              : 'Nearby Wi-Fi Direct Device',
+                          isConnectingThisPeer
+                              ? (isWaitingApproval
+                                  ? 'Waiting for Host approval...'
+                                  : 'Connecting over Wi-Fi / Hotspot...')
+                              : (isHostBadge
+                                  ? 'Host Ready • ${peer.sessionId ?? "Tap Connect"}'
+                                  : 'Nearby Wi-Fi Direct Device'),
                         ),
                         trailing: ElevatedButton(
-                          onPressed: () => sync.isHost
-                              ? sync.sendConnectionRequest(peer.deviceId)
-                              : sync.requestToJoinHost(
-                                  peer,
-                                  pin: _pinController.text,
-                                ),
-                          child: Text(sync.isHost ? 'Invite' : 'Connect'),
+                          onPressed: isConnectingThisPeer
+                              ? null
+                              : () => sync.isHost
+                                  ? sync.sendConnectionRequest(peer.deviceId)
+                                  : sync.requestToJoinHost(
+                                      peer,
+                                      pin: _pinController.text,
+                                    ),
+                          child: isConnectingThisPeer
+                              ? Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const SizedBox(
+                                      width: 14,
+                                      height: 14,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Text(
+                                      isWaitingApproval
+                                          ? 'Waiting...'
+                                          : 'Connecting...',
+                                    ),
+                                  ],
+                                )
+                              : Text(sync.isHost ? 'Invite' : 'Connect'),
                         ),
                       );
                     }).toList(),

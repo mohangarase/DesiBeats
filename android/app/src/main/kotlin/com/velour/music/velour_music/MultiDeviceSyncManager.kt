@@ -26,6 +26,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import androidx.core.content.ContextCompat
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.BufferedWriter
@@ -361,9 +362,28 @@ class MultiDeviceSyncManager(
 
     @Suppress("DEPRECATION")
     fun ensureWifiAndLocationReady(activity: Activity?, forHost: Boolean = false): String {
-        if (forHost && isHotspotActive()) {
-            return "ready"
+        if (forHost) {
+            if (isHotspotActive()) {
+                return "ready"
+            }
+            if (activity != null) {
+                runCatching {
+                    activity.startActivity(
+                        Intent().setClassName(
+                            "com.android.settings",
+                            "com.android.settings.TetherSettings"
+                        )
+                    )
+                }.onFailure {
+                    runCatching {
+                        activity.startActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS))
+                    }
+                }
+                return "hotspot_prompted"
+            }
+            return "hotspot_off"
         }
+
         val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
         if (wm != null && !wm.isWifiEnabled) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -1215,12 +1235,7 @@ class MultiDeviceSyncManager(
                         }
                         else -> {
                             if (type.startsWith("PARTY_") || type == "HOST_TRANSFER") {
-                                val relayMap = mutableMapOf<String, Any?>()
-                                val keys = msg.keys()
-                                while (keys.hasNext()) {
-                                    val k = keys.next()
-                                    relayMap[k] = msg.opt(k)
-                                }
+                                val relayMap = jsonObjectToMap(msg)
                                 relayMap["senderPeerId"] = msg.optString("senderDeviceId", fallbackId)
                                 emitEvent("party_message", relayMap)
                             }
@@ -1496,12 +1511,7 @@ class MultiDeviceSyncManager(
                         }
                         else -> {
                             if (type.startsWith("PARTY_") || type == "HOST_TRANSFER") {
-                                val relayMap = mutableMapOf<String, Any?>()
-                                val keys = msg.keys()
-                                while (keys.hasNext()) {
-                                    val k = keys.next()
-                                    relayMap[k] = msg.opt(k)
-                                }
+                                val relayMap = jsonObjectToMap(msg)
                                 emitEvent("party_message", relayMap)
                             }
                         }
@@ -1924,6 +1934,34 @@ class MultiDeviceSyncManager(
     }
 
     private fun nowMicros(): Long = System.nanoTime() / 1000L
+
+    private fun jsonToStandardCodecValue(value: Any?): Any? = when (value) {
+        null, JSONObject.NULL -> null
+        is JSONObject -> jsonObjectToMap(value)
+        is JSONArray -> jsonArrayToList(value)
+        is Boolean, is Int, is Long, is Double, is String -> value
+        is Float -> value.toDouble()
+        is Number -> value.toDouble()
+        else -> value.toString()
+    }
+
+    private fun jsonArrayToList(arr: JSONArray): List<Any?> {
+        val list = ArrayList<Any?>(arr.length())
+        for (i in 0 until arr.length()) {
+            list.add(jsonToStandardCodecValue(arr.opt(i)))
+        }
+        return list
+    }
+
+    private fun jsonObjectToMap(obj: JSONObject): MutableMap<String, Any?> {
+        val map = LinkedHashMap<String, Any?>()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            map[k] = jsonToStandardCodecValue(obj.opt(k))
+        }
+        return map
+    }
 
     private fun sendJson(writer: BufferedWriter, json: JSONObject) {
         synchronized(writer) {

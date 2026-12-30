@@ -95,6 +95,7 @@ class AudioSyncProvider extends ChangeNotifier
   SyncDiagnostics _diagnostics = const SyncDiagnostics();
   SyncError? _lastError;
   HotspotShareInfo? _hotspotShareInfo;
+  String? _connectingDeviceId;
 
   // Core Sync Getters
   SyncRole get role => _role;
@@ -104,6 +105,7 @@ class AudioSyncProvider extends ChangeNotifier
   String get localDeviceName => _localDeviceName;
   int get generation => _generation;
   HotspotShareInfo? get hotspotShareInfo => _hotspotShareInfo;
+  String? get connectingDeviceId => _connectingDeviceId;
   bool get isSessionActive =>
       _role != SyncRole.none && _status != SyncSessionStatus.idle;
   bool get isHost => _role == SyncRole.host;
@@ -243,9 +245,14 @@ class AudioSyncProvider extends ChangeNotifier
       _pendingResumeRequireApproval = requireHostApproval;
       _recordError(
         SyncErrorCode.connectionFailed,
-        envState == 'location_prompted' || envState == 'location_off'
-            ? 'Please turn ON Location so Android can scan nearby Wi-Fi devices.'
-            : 'Please turn ON Wi-Fi or Mobile Hotspot — connection will continue automatically.',
+        switch (envState) {
+          'hotspot_prompted' || 'hotspot_off' =>
+            'Hotspot is OFF. Please turn ON Mobile Hotspot — hosting will start automatically when you return.',
+          'location_prompted' || 'location_off' =>
+            'Please turn ON Location so Android can scan nearby Wi-Fi devices.',
+          _ =>
+            'Wi-Fi is OFF. Please turn ON Wi-Fi and connect to the Host Hotspot — scanning will start automatically.',
+        },
       );
       notifyListeners();
       return false;
@@ -574,6 +581,7 @@ class AudioSyncProvider extends ChangeNotifier
 
     _role = SyncRole.receiver;
     _status = SyncSessionStatus.discovering;
+    _connectingDeviceId = null;
     _pendingRequests.clear();
     _connectedReceivers = const [];
     _queueManager.reset();
@@ -608,6 +616,7 @@ class AudioSyncProvider extends ChangeNotifier
       );
     }
     _status = SyncSessionStatus.connecting;
+    _connectingDeviceId = hostDevice.deviceId;
     notifyListeners();
 
     final ok = await _transport.sendConnectionRequest(
@@ -615,6 +624,7 @@ class AudioSyncProvider extends ChangeNotifier
       asHostInvite: false,
     );
     if (!ok) {
+      _connectingDeviceId = null;
       _status = SyncSessionStatus.discovering;
       _recordError(
         SyncErrorCode.connectionFailed,
@@ -948,6 +958,7 @@ class AudioSyncProvider extends ChangeNotifier
     _stopAutoDiscoveryLoop();
     _pendingResumeAction = null;
     _hotspotShareInfo = null;
+    _connectingDeviceId = null;
     _role = SyncRole.none;
     _status = status;
     _sessionId = '';
@@ -1239,12 +1250,14 @@ class AudioSyncProvider extends ChangeNotifier
           _sessionId = nextSessionId;
         }
         if (nextStatus == SyncSessionStatus.receiverSynced) {
+          _connectingDeviceId = null;
           _stopAutoDiscoveryLoop();
           unawaited(_player?.stopLocalPlaybackForSyncReceiver());
         }
         notifyListeners();
 
       case 'receiver_sync_state':
+        _connectingDeviceId = null;
         _syncedSnapshot = SyncPlaybackSnapshot.fromMap(data);
         _generation = _syncedSnapshot.generation;
         _diagnostics = SyncDiagnostics.fromMap(data);
@@ -1258,6 +1271,7 @@ class AudioSyncProvider extends ChangeNotifier
         notifyListeners();
 
       case 'sync_error':
+        _connectingDeviceId = null;
         final code = SyncErrorCode.fromWire(data['code'] as String?);
         final msg = (data['message'] as String?) ?? 'Sync error occurred';
         _recordError(code, msg);

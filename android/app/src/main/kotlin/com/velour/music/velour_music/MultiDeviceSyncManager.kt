@@ -24,6 +24,7 @@ import android.net.wifi.p2p.nsd.WifiP2pDnsSdServiceRequest
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.provider.Settings
 import androidx.core.content.ContextCompat
 import org.json.JSONArray
@@ -64,8 +65,8 @@ class MultiDeviceSyncManager(
         const val CONTROL_PORT = 45890
         const val BEACON_PORT = 45891
         const val RECEIVER_UDP_PORT = 45892
-        private const val TARGET_JITTER_PACKETS = 3 // ~60ms @ 20ms/packet
-        private const val TARGET_JITTER_MS = 60L
+        private const val TARGET_JITTER_PACKETS = 6 // ~120ms @ 20ms/packet
+        private const val TARGET_JITTER_MS = 120L
     }
 
     private enum class Role { NONE, HOST, RECEIVER }
@@ -163,6 +164,8 @@ class MultiDeviceSyncManager(
     private var pendingTargetConnectAddress: String? = null
     private var pendingTargetRoleForConnect: Role = Role.NONE
     private var localOnlyHotspotReservation: WifiManager.LocalOnlyHotspotReservation? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+    private var wakeLock: PowerManager.WakeLock? = null
 
     private val p2pReceiver = object : BroadcastReceiver() {
         @SuppressLint("MissingPermission")
@@ -460,6 +463,7 @@ class MultiDeviceSyncManager(
         startTcpControlServer()
         startHostAudioBroadcaster()
         startHostBeaconThread()
+        acquireSyncLocks()
 
         if (hotspotOn) {
             val hostIp = getLocalHotspotOrLanIp() ?: "192.168.43.1"
@@ -546,6 +550,7 @@ class MultiDeviceSyncManager(
                     startTcpControlServer()
                     startHostAudioBroadcaster()
                     startHostBeaconThread()
+                    acquireSyncLocks()
                     nativeAudioEngine.setHostTapEnabled(true)
                     val hostIp = getLocalHotspotOrLanIp() ?: "192.168.49.1"
                     emitEvent("hotspot_credentials", mapOf(
@@ -571,6 +576,7 @@ class MultiDeviceSyncManager(
                         startTcpControlServer()
                         startHostAudioBroadcaster()
                         startHostBeaconThread()
+                        acquireSyncLocks()
                         nativeAudioEngine.setHostTapEnabled(true)
                         val hostIp = getLocalHotspotOrLanIp() ?: "192.168.43.1"
                         emitEvent("hotspot_credentials", mapOf(
@@ -810,6 +816,7 @@ class MultiDeviceSyncManager(
         discoveredPeers.clear()
         this.localDeviceName = deviceName.ifBlank { Build.MODEL ?: "DesiBeats Receiver" }
         role.set(Role.RECEIVER.ordinal)
+        acquireSyncLocks()
         startReceiverBeaconListenerThread()
         probeHotspotGateway(getCandidateHotspotHostIps())
         val mgr = wifiP2pManager
@@ -1083,6 +1090,7 @@ class MultiDeviceSyncManager(
         connectedHostAddress = null
         runCatching { localOnlyHotspotReservation?.close() }
         localOnlyHotspotReservation = null
+        releaseSyncLocks()
 
         val mgr = wifiP2pManager
         val ch = p2pChannel
@@ -1268,7 +1276,9 @@ class MultiDeviceSyncManager(
             val sock = DatagramSocket()
             hostUdpSocket = sock
             val chunkFrames = 960 // 20ms @ 48 kHz
+            val minBatchFrames = 768 // ~16ms minimum uniform UDP packet
             val pcmBuf = ShortArray(chunkFrames * 2)
+            val tempBuf = ShortArray(chunkFrames * 2)
             val posOut = LongArray(1)
             val packetBytes = ByteArray(AudioSyncPacketCodec.HEADER_BYTES + chunkFrames)
             val adpcmState = AudioSyncPacketCodec.AdpcmEncoderState()
@@ -1282,9 +1292,23 @@ class MultiDeviceSyncManager(
                         continue
                     }
 
-                    val readFrames = nativeAudioEngine.readHostTapPcm16(pcmBuf, chunkFrames, posOut)
-                    if (readFrames <= 0) {
-                        Thread.sleep(4)
+                    var filledFrames = 0
+                    val batchStartMs = System.currentTimeMillis()
+                    while (hostRunning.get() && filledFrames < minBatchFrames) {
+                        val need = chunkFrames - filledFrames
+                        val got = nativeAudioEngine.readHostTapPcm16(tempBuf, need, posOut)
+                        if (got > 0) {
+                            System.arraycopy(tempBuf, 0, pcmBuf, filledFrames * 2, got * 2)
+                            filledFrames += got
+                        } else {
+                            if (filledFrames > 0 && System.currentTimeMillis() - batchStartMs >= 18L) {
+                                break
+                            }
+                            if (!nativeAudioEngine.isPlaying()) break
+                            Thread.sleep(3)
+                        }
+                    }
+                    if (filledFrames <= 0) {
                         continue
                     }
 
@@ -1303,7 +1327,7 @@ class MultiDeviceSyncManager(
                         hostTimestampUs = nowMicros(),
                         sampleRate = sr,
                         pcmStereo = pcmBuf,
-                        frameCount = readFrames,
+                        frameCount = filledFrames,
                         state = adpcmState,
                         outBuffer = packetBytes
                     )
@@ -1311,9 +1335,6 @@ class MultiDeviceSyncManager(
                     for (client in activeReceivers) {
                         val dp = DatagramPacket(packetBytes, len, client.udpAddress, client.udpPort)
                         sock.send(dp)
-                    }
-                    if (readFrames < 480) {
-                        Thread.sleep(10)
                     }
                 } catch (e: Throwable) {
                     if (hostRunning.get()) {
@@ -1708,18 +1729,18 @@ class MultiDeviceSyncManager(
 
                         val absDrift = abs(driftMs)
                         when {
-                            absDrift <= 10 -> {
+                            absDrift <= 25 -> {
                                 consecutiveHighDrift = 0
                                 nativeAudioEngine.setDriftCorrectionRatio(1.0f)
                             }
-                            absDrift <= 220 -> {
+                            absDrift <= 650 -> {
                                 consecutiveHighDrift = 0
-                                val ratio = (1.0f - driftMs * 0.00035f).coerceIn(0.975f, 1.025f)
+                                val ratio = (1.0f - driftMs * 0.00025f).coerceIn(0.985f, 1.015f)
                                 nativeAudioEngine.setDriftCorrectionRatio(ratio)
                             }
                             else -> {
                                 consecutiveHighDrift++
-                                if (consecutiveHighDrift >= 3) {
+                                if (consecutiveHighDrift >= 8) {
                                     consecutiveHighDrift = 0
                                     resyncCount.incrementAndGet()
                                     nativeAudioEngine.resetReceiverBuffer(expectedHostPosMs.coerceAtLeast(0L))
@@ -1944,6 +1965,44 @@ class MultiDeviceSyncManager(
                 }
             }
         }, "DesiBeats-HotspotProbe").start()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun acquireSyncLocks() {
+        if (wifiLock == null) {
+            val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
+            wifiLock = runCatching {
+                wm?.createWifiLock(mode, "DesiBeats:SyncWifiLock")?.apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
+            }.getOrNull()
+        }
+        if (wakeLock == null) {
+            val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            wakeLock = runCatching {
+                pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "DesiBeats:SyncWakeLock")?.apply {
+                    setReferenceCounted(false)
+                    acquire(4 * 60 * 60 * 1000L)
+                }
+            }.getOrNull()
+        }
+    }
+
+    private fun releaseSyncLocks() {
+        runCatching {
+            if (wifiLock?.isHeld == true) wifiLock?.release()
+        }
+        wifiLock = null
+        runCatching {
+            if (wakeLock?.isHeld == true) wakeLock?.release()
+        }
+        wakeLock = null
     }
 
     private fun nowMicros(): Long = System.nanoTime() / 1000L

@@ -6,12 +6,13 @@ import java.util.TreeMap
  * Reorder, jitter-depth, and packet-loss-concealment buffer for UDP receiver audio.
  */
 class AudioJitterBuffer(
-    private val maxQueuePackets: Int = 32
+    private val maxQueuePackets: Int = 64
 ) {
     private val queue = TreeMap<Long, AudioSyncPacketCodec.DecodedAudioPacket>()
     private var currentGeneration: Int = -1
     private var nextExpectedSeq: Long = -1L
     private var lastTailPcm: ShortArray? = null
+    private var gapWaitCount: Int = 0
 
     var receivedPackets: Long = 0L
         private set
@@ -26,6 +27,7 @@ class AudioJitterBuffer(
         currentGeneration = generation
         nextExpectedSeq = -1L
         lastTailPcm = null
+        gapWaitCount = 0
     }
 
     @Synchronized
@@ -34,6 +36,7 @@ class AudioJitterBuffer(
         currentGeneration = -1
         nextExpectedSeq = -1L
         lastTailPcm = null
+        gapWaitCount = 0
         receivedPackets = 0L
         lostPackets = 0L
         lateDroppedPackets = 0L
@@ -93,6 +96,7 @@ class AudioJitterBuffer(
 
         val exact = queue.remove(nextExpectedSeq)
         if (exact != null) {
+            gapWaitCount = 0
             nextExpectedSeq++
             lastTailPcm = exact.pcmInterleaved
             return PollResult(packet = exact, concealed = false)
@@ -100,10 +104,12 @@ class AudioJitterBuffer(
 
         val earliest = queue.firstKey()
         val gap = earliest - nextExpectedSeq
-        // Wait briefly if queued depth is still small and gap is only 1-2 packets
-        if (gap in 1..2 && queue.size < (minBufferedPackets + 2)) {
+        // Wait up to 3 polls (~12ms) for slightly out-of-order packets before concealing
+        if (gap in 1..2 && queue.size < minBufferedPackets && gapWaitCount < 3) {
+            gapWaitCount++
             return null
         }
+        gapWaitCount = 0
 
         // Packet missing or stalled too long: emit smooth fade concealment for 1 slot
         val ref = queue[earliest] ?: return null

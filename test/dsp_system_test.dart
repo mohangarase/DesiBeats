@@ -2,12 +2,17 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:velour_music/app/app.dart';
 import 'package:velour_music/data/services/global_equalizer_service.dart';
+import 'package:velour_music/data/services/local_audio_service.dart';
 import 'package:velour_music/data/services/local_storage_service.dart';
+import 'package:velour_music/domain/entities/song.dart';
 import 'package:velour_music/dsp/models/audio_device_profile.dart';
 import 'package:velour_music/dsp/models/dsp_models.dart';
 import 'package:velour_music/dsp/models/dsp_presets.dart';
 import 'package:velour_music/features/equalizer/dsp_studio_screen.dart';
+import 'package:velour_music/features/player/mini_player.dart';
+import 'package:velour_music/features/player/widgets/audio_visualizer_view.dart';
 import 'package:velour_music/state/dsp_provider.dart';
 import 'package:velour_music/state/player_provider.dart';
 
@@ -183,6 +188,174 @@ void main() {
       await tester.tap(tab);
       await tester.pump();
     }
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'MainEqualizerPanel Gain Staging supports ON/OFF toggle, Default, and Reset',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final storage = LocalStorageService(prefs);
+    final dsp = DspProvider(storage: storage);
+
+    final ultra = kBuiltInDspPresets.firstWhere((p) => p.id == 'ultra_deep_bass');
+    dsp.applyPreset(ultra);
+    final decoded = DspConfiguration.fromMap(
+      dsp.config.copyWith(gainStagingEnabled: false).toMap(),
+    );
+    expect(decoded.gainStagingEnabled, isFalse);
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider.value(value: dsp),
+          ChangeNotifierProvider(create: (_) => PlayerProvider()),
+        ],
+        child: const MaterialApp(
+          home: DspStudioScreen(),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    // Tap Reset -> inputGainDb and preampDb become 0.0
+    final resetBtn = find.byKey(const ValueKey('gain_staging_reset_btn'));
+    final panelList = find.ancestor(
+      of: find.text('Active Preset & Gain Staging'),
+      matching: find.byType(ListView),
+    );
+    await tester.drag(panelList, const Offset(0, -220));
+    await tester.pump();
+    await tester.tap(resetBtn);
+    await tester.pump();
+    expect(dsp.config.inputGainDb, 0.0);
+    expect(dsp.config.preampDb, 0.0);
+    expect(dsp.config.gainStagingEnabled, isTrue);
+
+    // Tap Default -> restores Ultra Deep Bass gain staging values
+    final defaultBtn = find.byKey(const ValueKey('gain_staging_default_btn'));
+    await tester.tap(defaultBtn);
+    await tester.pump();
+    expect(dsp.config.inputGainDb, ultra.config.inputGainDb);
+    expect(dsp.config.preampDb, ultra.config.preampDb);
+
+    // Toggle Gain Staging Switch OFF via header switch in Active Preset & Gain Staging
+    final card = find.ancestor(
+      of: resetBtn,
+      matching: find.byType(Material),
+    );
+    final gainSwitch = find.descendant(
+      of: card.first,
+      matching: find.byType(Switch),
+    );
+    await tester.ensureVisible(gainSwitch);
+    await tester.pump();
+    await tester.tap(gainSwitch);
+    await tester.pump();
+    expect(dsp.config.gainStagingEnabled, isFalse);
+    expect(find.text('Bypassed'), findsNWidgets(2));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'NowPlayingScreen switches between Album Photo and all 5 live DSP Audio Visualizer styles',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final storage = LocalStorageService(prefs);
+    final mockAudioService = LocalAudioService(
+      hasPermissionOverride: () async => true,
+      requestPermissionOverride: () async => true,
+      scanOverride: (userId, _) async => [
+        Song(
+          id: 'viz_song_1',
+          userId: userId,
+          contentUri: 'content://media/external/audio/media/99',
+          filePath: '/storage/emulated/0/Music/Desi Bass Test.mp3',
+          title: 'Desi Bass Test',
+          artist: 'DesiBeats Studio',
+          album: 'DSP Suite',
+          folderPath: '/storage/emulated/0/Music',
+          folderName: 'Music',
+          durationSeconds: 180,
+          addedAt: DateTime(2026),
+        ),
+      ],
+    );
+
+    await tester.pumpWidget(
+      NocturneMusicApp(
+        localStorage: storage,
+        localAudioServiceOverride: mockAudioService,
+        skipSplashDelay: true,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Start playing track to reveal MiniPlayer and open NowPlayingScreen
+    await tester.tap(find.text('Desi Bass Test').first);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+
+    await tester.tap(find.byType(MiniPlayer));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+
+    expect(find.byKey(const ValueKey('now_playing_album_stage')), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('now_playing_visualizer_stage')),
+      findsNothing,
+    );
+
+    // Switch to Visualizer
+    await tester.tap(find.byKey(const ValueKey('now_playing_mode_visualizer')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 320));
+
+    expect(
+      find.byKey(const ValueKey('now_playing_visualizer_stage')),
+      findsOneWidget,
+    );
+
+    // Feed live telemetry snapshot from C++ DSP format and switch all 5 visualizer styles
+    final element = tester.element(
+      find.byKey(const ValueKey('now_playing_visualizer_stage')),
+    );
+    final dsp = Provider.of<DspProvider>(element, listen: false);
+    dsp.telemetryNotifier.value = DspTelemetrySnapshot(
+      outputPeakL: 0.72,
+      outputPeakR: 0.68,
+      truePeakDb: -2.8,
+      stereoCorrelation: 0.92,
+      outputSpectrum: List<double>.generate(64, (i) => -18.0 - (i * 0.7)),
+    );
+    await tester.pump(const Duration(milliseconds: 60));
+
+    for (final style in AudioVisualizerStyle.values) {
+      await tester.tap(find.byKey(ValueKey('viz_style_${style.name}')));
+      await tester.pump(const Duration(milliseconds: 60));
+    }
+
+    // Switch back to Album Photo cleanly
+    await tester.tap(find.byKey(const ValueKey('now_playing_mode_album')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 320));
+    expect(find.byKey(const ValueKey('now_playing_album_stage')), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

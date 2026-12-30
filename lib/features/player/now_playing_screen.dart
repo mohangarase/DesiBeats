@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -6,10 +8,13 @@ import '../../core/utils/duration_formatter.dart';
 import '../../core/widgets/artwork_image.dart';
 import '../../core/widgets/track_options_sheet.dart';
 import '../../domain/entities/song.dart';
+import '../../dsp/models/dsp_models.dart';
+import '../../state/dsp_provider.dart';
 import '../../state/library_provider.dart';
 import '../../state/player_provider.dart';
 import '../equalizer/dsp_studio_screen.dart';
 import 'queue_sheet.dart';
+import 'widgets/audio_visualizer_view.dart';
 
 class NowPlayingScreen extends StatefulWidget {
   const NowPlayingScreen({super.key});
@@ -40,6 +45,43 @@ class NowPlayingScreen extends StatefulWidget {
 
 class _NowPlayingScreenState extends State<NowPlayingScreen> {
   double? _dragSeconds;
+  bool _showVisualizer = false;
+  AudioVisualizerStyle _visualizerStyle = AudioVisualizerStyle.circularHalo;
+  DspProvider? _attachedDsp;
+  final ValueNotifier<DspTelemetrySnapshot> _fallbackTelemetry =
+      ValueNotifier<DspTelemetrySnapshot>(const DspTelemetrySnapshot());
+
+  DspProvider? _tryReadDspProvider() {
+    try {
+      return Provider.of<DspProvider>(context, listen: false);
+    } on ProviderNotFoundException {
+      return null;
+    }
+  }
+
+  void _setVisualizerMode(bool enabled) {
+    if (_showVisualizer == enabled) return;
+    if (enabled) {
+      final dsp = _tryReadDspProvider();
+      if (dsp != null && _attachedDsp != dsp) {
+        _attachedDsp?.detachTelemetryConsumer();
+        dsp.attachTelemetryConsumer();
+        _attachedDsp = dsp;
+      }
+    } else {
+      _attachedDsp?.detachTelemetryConsumer();
+      _attachedDsp = null;
+    }
+    setState(() => _showVisualizer = enabled);
+  }
+
+  @override
+  void dispose() {
+    _attachedDsp?.detachTelemetryConsumer();
+    _attachedDsp = null;
+    _fallbackTelemetry.dispose();
+    super.dispose();
+  }
 
   void _showSongInfo(BuildContext context, Song song) {
     showDialog<void>(
@@ -144,33 +186,94 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                   ],
                 ),
                 const Spacer(),
-                // Large album artwork
-                AnimatedScale(
-                  scale: player.isPlaying ? 1.0 : 0.93,
-                  duration: const Duration(milliseconds: 350),
-                  curve: Curves.easeOutCubic,
-                  child: Container(
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(18),
-                      boxShadow: [
-                        BoxShadow(
-                          color: AppColors.midnightNavy.withValues(alpha: 0.85),
-                          blurRadius: 34,
-                          offset: const Offset(0, 18),
+                // Switch between Album Art and Live DSP Audio Visualizer
+                Container(
+                  padding: const EdgeInsets.all(3),
+                  decoration: BoxDecoration(
+                    color: AppColors.oxfordBlue.withValues(alpha: 0.85),
+                    borderRadius: BorderRadius.circular(24),
+                    border: Border.all(
+                      color: AppColors.steelBlue.withValues(alpha: 0.55),
+                    ),
+                  ),
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        _StageModeChip(
+                          key: const ValueKey('now_playing_mode_album'),
+                          icon: Icons.album_rounded,
+                          label: 'Album Photo',
+                          selected: !_showVisualizer,
+                          onTap: () => _setVisualizerMode(false),
+                        ),
+                        const SizedBox(width: 4),
+                        _StageModeChip(
+                          key: const ValueKey('now_playing_mode_visualizer'),
+                          icon: Icons.graphic_eq_rounded,
+                          label: 'Visualizer',
+                          selected: _showVisualizer,
+                          onTap: () => _setVisualizerMode(true),
                         ),
                       ],
                     ),
-                    child: LayoutBuilder(
-                      builder: (_, constraints) {
-                        final artSize = (constraints.maxWidth).clamp(220.0, 340.0);
-                        return ArtworkImage(
-                          imageUrl: liveSong.artworkPath,
-                          size: artSize,
-                          borderRadius: 18,
-                        );
-                      },
-                    ),
                   ),
+                ),
+                const SizedBox(height: 12),
+                // Large album artwork OR Real-time DSP Audio Visualizer
+                LayoutBuilder(
+                  builder: (_, constraints) {
+                    final screenH = MediaQuery.sizeOf(context).height;
+                    final artSize = math
+                        .min(constraints.maxWidth, screenH * 0.37)
+                        .clamp(190.0, 326.0);
+                    final dspProvider = _attachedDsp ?? _tryReadDspProvider();
+                    final telemetryListenable =
+                        dspProvider?.telemetryNotifier ?? _fallbackTelemetry;
+
+                    return AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 280),
+                      switchInCurve: Curves.easeOutCubic,
+                      switchOutCurve: Curves.easeInCubic,
+                      child: _showVisualizer
+                          ? AudioVisualizerView(
+                              key: const ValueKey('now_playing_visualizer_stage'),
+                              telemetryListenable: telemetryListenable,
+                              style: _visualizerStyle,
+                              onStyleChanged: (style) =>
+                                  setState(() => _visualizerStyle = style),
+                              isPlaying: player.isPlaying,
+                              size: artSize,
+                              artworkPath: liveSong.artworkPath,
+                            )
+                          : AnimatedScale(
+                              key: const ValueKey('now_playing_album_stage'),
+                              scale: player.isPlaying ? 1.0 : 0.93,
+                              duration: const Duration(milliseconds: 350),
+                              curve: Curves.easeOutCubic,
+                              child: Container(
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(18),
+                                  boxShadow: [
+                                    BoxShadow(
+                                      color: AppColors.midnightNavy.withValues(
+                                        alpha: 0.85,
+                                      ),
+                                      blurRadius: 34,
+                                      offset: const Offset(0, 18),
+                                    ),
+                                  ],
+                                ),
+                                child: ArtworkImage(
+                                  imageUrl: liveSong.artworkPath,
+                                  size: artSize,
+                                  borderRadius: 18,
+                                ),
+                              ),
+                            ),
+                    );
+                  },
                 ),
                 const SizedBox(height: 16),
                 // Folder / Local Audio badge
@@ -417,6 +520,61 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
               ],
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _StageModeChip extends StatelessWidget {
+  const _StageModeChip({
+    super.key,
+    required this.icon,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 200),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        decoration: BoxDecoration(
+          color: selected ? AppColors.steelAccent : Colors.transparent,
+          borderRadius: BorderRadius.circular(20),
+          border: selected
+              ? Border.all(color: AppColors.accentBright.withValues(alpha: 0.65))
+              : null,
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              icon,
+              size: 14,
+              color: selected ? AppColors.textPrimary : AppColors.textSecondary,
+            ),
+            const SizedBox(width: 4),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                color: selected
+                    ? AppColors.textPrimary
+                    : AppColors.textSecondary,
+              ),
+            ),
+          ],
         ),
       ),
     );

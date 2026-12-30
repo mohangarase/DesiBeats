@@ -16,6 +16,7 @@ DspEngine::DspEngine(double sampleRate, int32_t maxBlockFrames) {
 void DspEngine::defaultParameters(DspParameters& out) noexcept {
   std::memset(&out, 0, sizeof(DspParameters));
   out.globalBypass = 0;
+  out.gainStagingEnabled = 1;
   out.inputGainDb = 0.0f;
   out.preampDb = 0.0f;
 
@@ -156,8 +157,11 @@ void DspEngine::applyParameterSnapshot(
     const DspParameters& params,
     bool immediate) noexcept {
   activeParams_ = params;
-  targetInputGainLin_ = dbToLinear(std::clamp(params.inputGainDb, -24.0f, 24.0f));
-  targetPreampLin_ = dbToLinear(std::clamp(params.preampDb, -24.0f, 24.0f));
+  const bool stageOn = params.gainStagingEnabled != 0;
+  targetInputGainLin_ =
+      stageOn ? dbToLinear(std::clamp(params.inputGainDb, -24.0f, 24.0f)) : 1.0f;
+  targetPreampLin_ =
+      stageOn ? dbToLinear(std::clamp(params.preampDb, -24.0f, 24.0f)) : 1.0f;
   if (immediate) {
     currentInputGainLin_ = targetInputGainLin_;
     currentPreampLin_ = targetPreampLin_;
@@ -335,7 +339,9 @@ void DspEngine::computeFrequencyResponse(
   for (int32_t i = 0; i < numPoints; ++i) {
     const double f = std::clamp(
         static_cast<double>(frequenciesHz[i]), 10.0, sampleRate_ * 0.48);
-    float mag = dbToLinear(latest.inputGainDb + latest.preampDb);
+    const float stageDb =
+        latest.gainStagingEnabled != 0 ? (latest.inputGainDb + latest.preampDb) : 0.0f;
+    float mag = dbToLinear(stageDb);
 
     if (latest.graphicEqEnabled != 0) {
       for (int b = 0; b < DESIBEATS_GRAPHIC_BANDS; ++b) {

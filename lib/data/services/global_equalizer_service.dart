@@ -182,8 +182,8 @@ class GlobalEqualizerService {
     try {
       await _channel.invokeMethod<void>('updateParameters', {
         'globalBypass': forceBypass || config.globalBypass,
-        'inputGainDb': config.inputGainDb,
-        'preampDb': config.preampDb,
+        'inputGainDb': config.gainStagingEnabled ? config.inputGainDb : 0.0,
+        'preampDb': config.gainStagingEnabled ? config.preampDb : 0.0,
         'iso31CompositeGainsDb': iso31CompositeGainsDb,
         'bassEnabled': config.bassEnabled || config.harmonicBassEnabled,
         'bassStrength01': bassStrength,

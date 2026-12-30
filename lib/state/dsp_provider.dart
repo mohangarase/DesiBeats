@@ -44,6 +44,7 @@ class DspProvider extends ChangeNotifier {
 
   DspConfiguration _config = const DspConfiguration();
   String _activePresetId = 'studio_reference';
+  String _basePresetId = 'studio_reference';
   List<DspPreset> _customPresets = [];
   List<HeadphoneCalibrationProfile> _customCalibrations = [];
   String? _activeCalibrationId;
@@ -406,9 +407,38 @@ class DspProvider extends ChangeNotifier {
     );
   }
 
+  /// Restores the active/last applied preset's gain staging values and enables it.
+  void restoreDefaultGainStaging() {
+    final basePreset = findPresetById(_basePresetId) ??
+        findPresetById(_activePresetId);
+    updateConfig(
+      _config.copyWith(
+        gainStagingEnabled: true,
+        inputGainDb: basePreset?.config.inputGainDb ?? 0.0,
+        preampDb: basePreset?.config.preampDb ?? 0.0,
+      ),
+      markCustomPreset: false,
+    );
+  }
+
+  /// Resets Input Trim Gain and EQ Preamp Headroom to unity 0.0 dB.
+  void resetGainStagingFlat() {
+    updateConfig(
+      _config.copyWith(
+        gainStagingEnabled: true,
+        inputGainDb: 0.0,
+        preampDb: 0.0,
+      ),
+      markCustomPreset: false,
+    );
+  }
+
   void applyPreset(DspPreset preset) {
     _compareOriginalDry = false;
     _activePresetId = preset.id;
+    if (preset.id != 'custom') {
+      _basePresetId = preset.id;
+    }
     _config = preset.config;
     _deviceProfiles[_selectedProfileRoute] = profileForRoute(_selectedProfileRoute)
         .copyWith(

@@ -249,6 +249,7 @@ class DspConfiguration {
   const DspConfiguration({
     this.schemaVersion = 1,
     this.globalBypass = false,
+    this.gainStagingEnabled = true,
     this.inputGainDb = 0.0,
     this.preampDb = 0.0,
     this.graphicEqEnabled = true,
@@ -378,6 +379,7 @@ class DspConfiguration {
 
   final int schemaVersion;
   final bool globalBypass;
+  final bool gainStagingEnabled;
   final double inputGainDb;
   final double preampDb;
 
@@ -461,6 +463,7 @@ class DspConfiguration {
 
   DspConfiguration copyWith({
     bool? globalBypass,
+    bool? gainStagingEnabled,
     double? inputGainDb,
     double? preampDb,
     bool? graphicEqEnabled,
@@ -532,6 +535,7 @@ class DspConfiguration {
     return DspConfiguration(
       schemaVersion: schemaVersion,
       globalBypass: globalBypass ?? this.globalBypass,
+      gainStagingEnabled: gainStagingEnabled ?? this.gainStagingEnabled,
       inputGainDb: inputGainDb ?? this.inputGainDb,
       preampDb: preampDb ?? this.preampDb,
       graphicEqEnabled: graphicEqEnabled ?? this.graphicEqEnabled,
@@ -607,6 +611,7 @@ class DspConfiguration {
   Map<String, dynamic> toMap() => {
         'schemaVersion': schemaVersion,
         'globalBypass': globalBypass,
+        'gainStagingEnabled': gainStagingEnabled,
         'inputGainDb': inputGainDb,
         'preampDb': preampDb,
         'graphicEqEnabled': graphicEqEnabled,
@@ -736,6 +741,8 @@ class DspConfiguration {
     return DspConfiguration(
       schemaVersion: 1,
       globalBypass: map['globalBypass'] as bool? ?? def.globalBypass,
+      gainStagingEnabled:
+          map['gainStagingEnabled'] as bool? ?? def.gainStagingEnabled,
       inputGainDb: (map['inputGainDb'] as num?)?.toDouble() ?? def.inputGainDb,
       preampDb: (map['preampDb'] as num?)?.toDouble() ?? def.preampDb,
       graphicEqEnabled: map['graphicEqEnabled'] as bool? ?? def.graphicEqEnabled,

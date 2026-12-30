@@ -60,6 +60,8 @@ final class NativeCompressorBandConfig extends Struct {
 final class NativeDspParameters extends Struct {
   @Int32()
   external int globalBypass;
+  @Int32()
+  external int gainStagingEnabled;
   @Float()
   external double inputGainDb;
   @Float()
@@ -387,6 +389,7 @@ class DspFfiBindings {
     if (!isAttached) return;
     final p = _paramBuf.ref;
     p.globalBypass = config.globalBypass ? 1 : 0;
+    p.gainStagingEnabled = config.gainStagingEnabled ? 1 : 0;
     p.inputGainDb = config.inputGainDb;
     p.preampDb = config.preampDb;
 
@@ -555,7 +558,7 @@ class DspFfiBindings {
   List<double> computeIso31CompositeResponse(DspConfiguration config) {
     if (!isAttached) return List<double>.from(config.graphicBandGainsDb);
     _computeFreqResponse(_handle!, _iso31FreqBuf, _iso31OutBuf, 31);
-    final stageDb = config.globalBypass
+    final stageDb = (config.globalBypass || !config.gainStagingEnabled)
         ? 0.0
         : (config.inputGainDb + config.preampDb);
     return List<double>.generate(

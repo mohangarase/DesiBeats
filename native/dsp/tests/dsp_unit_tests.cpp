@@ -293,6 +293,54 @@ void testAudioQualitySnrThdAndCpuBenchmark() {
       elapsedMs);
 }
 
+void testDeepAndPunchBassAntiClipping() {
+  auto engine = desibeats_dsp_create(kSampleRate, 1024);
+  DspParameters p{};
+  desibeats_dsp_default_parameters(&p);
+  p.graphicEqEnabled = 0;
+  p.bassEnabled = 1;
+  p.subBassDb = 14.0f;
+  p.ultraBassDb = 14.0f;
+  p.extraBassDb = 12.0f;
+  p.punchBassIntensity = 1.0f;
+  p.bassCompressorAmount = 0.0f;  // Even when user keeps Bass Comp slider at 0%
+  p.limiterEnabled = 1;
+  p.limiterCeilingDb = -0.3f;
+  desibeats_dsp_set_parameters(engine, &p);
+
+  const int frames = 24000;
+  auto in = generateSineStereo(55.0, 0.7f, 0.7f, frames);
+  std::vector<float> out(frames * 2, 0.0f);
+  desibeats_dsp_process_interleaved(engine, in.data(), out.data(), frames, 2);
+
+  const float maxAllowed = std::pow(10.0f, -0.3f / 20.0f) + 0.001f;
+  int hardClipped = 0;
+  for (int i = 2000; i < frames * 2; ++i) {
+    assert(std::abs(out[i]) <= maxAllowed);
+    if (std::abs(out[i]) >= maxAllowed - 0.002f) ++hardClipped;
+  }
+  assert(hardClipped < 200);
+
+  // Also test Gain Staging ON/OFF toggle
+  desibeats_dsp_reset(engine);
+  desibeats_dsp_default_parameters(&p);
+  p.graphicEqEnabled = 0;
+  p.limiterEnabled = 0;
+  p.gainStagingEnabled = 0;
+  p.inputGainDb = 12.0f;
+  p.preampDb = 12.0f;
+  desibeats_dsp_set_parameters(engine, &p);
+  auto in1k = generateSineStereo(1000.0, 0.25f, 0.25f, 8192);
+  std::vector<float> out1k(8192 * 2, 0.0f);
+  desibeats_dsp_process_interleaved(engine, in1k.data(), out1k.data(), 8192, 2);
+  const double diff =
+      std::abs(computeRmsDb(out1k, 4000, 8192, 0) - computeRmsDb(in1k, 4000, 8192, 0));
+  assert(diff < 0.05);
+
+  desibeats_dsp_destroy(engine);
+  std::printf("[PASS] Deep+Punch Bass Anti-Clipping (hardClip=%d) & Gain Staging Bypass\n", hardClipped);
+}
+
 void testMultibandCompressorAndTruePeakLimiter() {
   auto engine = desibeats_dsp_create(kSampleRate, 1024);
   DspParameters p{};
@@ -386,6 +434,7 @@ int main() {
   testStereoSpatialAndReverbAndFftTelemetry();
   testDynamicEqExciterAndSubHarmonics();
   testAudioQualitySnrThdAndCpuBenchmark();
+  testDeepAndPunchBassAntiClipping();
   std::printf("\nAll C++ DSP signal processing tests passed!\n");
   return 0;
 }

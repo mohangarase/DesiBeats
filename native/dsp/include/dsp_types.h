@@ -68,6 +68,7 @@ typedef struct DspCompressorBandConfig {
 
 typedef struct DspParameters {
   int32_t globalBypass;
+  int32_t gainStagingEnabled;
   float inputGainDb;
   float preampDb;
 

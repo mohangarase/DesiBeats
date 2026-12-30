@@ -133,7 +133,14 @@ class MainEqualizerPanel extends StatelessWidget {
         ),
         DspSectionCard(
           title: 'Active Preset & Gain Staging',
-          subtitle: activePreset?.name ?? 'Custom',
+          subtitle: cfg.gainStagingEnabled
+              ? '${activePreset?.name ?? 'Custom'} • Active'
+              : '${activePreset?.name ?? 'Custom'} • Gain Staging Bypassed',
+          enabled: cfg.gainStagingEnabled,
+          onToggle: (v) => dsp.updateConfig(
+            cfg.copyWith(gainStagingEnabled: v),
+            markCustomPreset: false,
+          ),
           trailing: TextButton(
             onPressed: () => onJumpToPanel(11),
             child: const Text('All Presets'),
@@ -166,23 +173,88 @@ class MainEqualizerPanel extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 10),
-              DspSliderTile(
-                label: 'Input Trim Gain',
-                valueText: '${cfg.inputGainDb.toStringAsFixed(1)} dB',
-                value: cfg.inputGainDb,
-                min: -18.0,
-                max: 12.0,
-                divisions: 60,
-                onChanged: (v) => dsp.updateConfig(cfg.copyWith(inputGainDb: v)),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      cfg.gainStagingEnabled
+                          ? 'Gain Staging ON (Input Trim + Preamp)'
+                          : 'Gain Staging OFF (0.0 dB Unity Pass)',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: cfg.gainStagingEnabled
+                            ? AppColors.accentSoft
+                            : AppColors.textSecondary,
+                      ),
+                    ),
+                  ),
+                  TextButton.icon(
+                    key: const ValueKey('gain_staging_default_btn'),
+                    style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    onPressed: dsp.restoreDefaultGainStaging,
+                    icon: const Icon(Icons.tune_rounded, size: 14),
+                    label: const Text('Default', style: TextStyle(fontSize: 12)),
+                  ),
+                  const SizedBox(width: 4),
+                  TextButton.icon(
+                    key: const ValueKey('gain_staging_reset_btn'),
+                    style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    onPressed: dsp.resetGainStagingFlat,
+                    icon: const Icon(Icons.restart_alt_rounded, size: 14),
+                    label: const Text('Reset', style: TextStyle(fontSize: 12)),
+                  ),
+                ],
               ),
-              DspSliderTile(
-                label: 'EQ Preamp Headroom',
-                valueText: '${cfg.preampDb.toStringAsFixed(1)} dB',
-                value: cfg.preampDb,
-                min: -18.0,
-                max: 12.0,
-                divisions: 60,
-                onChanged: (v) => dsp.updateConfig(cfg.copyWith(preampDb: v)),
+              const SizedBox(height: 6),
+              IgnorePointer(
+                ignoring: !cfg.gainStagingEnabled,
+                child: AnimatedOpacity(
+                  opacity: cfg.gainStagingEnabled ? 1.0 : 0.45,
+                  duration: const Duration(milliseconds: 180),
+                  child: Column(
+                    children: [
+                      DspSliderTile(
+                        label: 'Input Trim Gain',
+                        valueText: cfg.gainStagingEnabled
+                            ? '${cfg.inputGainDb.toStringAsFixed(1)} dB'
+                            : 'Bypassed',
+                        value: cfg.inputGainDb,
+                        min: -18.0,
+                        max: 12.0,
+                        divisions: 60,
+                        onChanged: (v) =>
+                            dsp.updateConfig(cfg.copyWith(inputGainDb: v)),
+                      ),
+                      DspSliderTile(
+                        label: 'EQ Preamp Headroom',
+                        valueText: cfg.gainStagingEnabled
+                            ? '${cfg.preampDb.toStringAsFixed(1)} dB'
+                            : 'Bypassed',
+                        value: cfg.preampDb,
+                        min: -18.0,
+                        max: 12.0,
+                        divisions: 60,
+                        onChanged: (v) =>
+                            dsp.updateConfig(cfg.copyWith(preampDb: v)),
+                      ),
+                    ],
+                  ),
+                ),
               ),
             ],
           ),

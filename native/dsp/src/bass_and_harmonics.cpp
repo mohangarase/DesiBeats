@@ -7,6 +7,12 @@ namespace desibeats {
 
 void BassAndHarmonicEngine::prepare(double sampleRate) noexcept {
   sampleRate_ = std::max(8000.0, sampleRate);
+  // Sample-rate calibrated envelopes prevent low-frequency waveform ripple distortion
+  punchAttackCoeff_ = static_cast<float>(std::exp(-1.0 / (0.008 * sampleRate_)));
+  punchFastDecayCoeff_ = static_cast<float>(std::exp(-1.0 / (0.055 * sampleRate_)));
+  punchSlowDecayCoeff_ = static_cast<float>(std::exp(-1.0 / (0.240 * sampleRate_)));
+  bassCompAttackCoeff_ = static_cast<float>(std::exp(-1.0 / (0.005 * sampleRate_)));
+  bassCompReleaseCoeff_ = static_cast<float>(std::exp(-1.0 / (0.110 * sampleRate_)));
   reset();
 }
 
@@ -21,6 +27,7 @@ void BassAndHarmonicEngine::reset() noexcept {
   subOctaveLp_.reset();
   punchEnvFast_ = 0.0f;
   punchEnvSlow_ = 0.0f;
+  punchGainSmooth_ = 1.0f;
   bassCompEnv_ = 0.0f;
   prevMonoLow_ = 0.0f;
   subFlipSignL_ = 1.0f;
@@ -42,17 +49,23 @@ void BassAndHarmonicEngine::updateParameters(
 
   crossover_.configure(sampleRate_, crossoverHz);
 
+  // Soft gain scaling prevents uncontrolled overload when Sub + Ultra + Extra are all stacked high
+  const double rawSumDb = std::max(0.0f, params.subBassDb) +
+                          std::max(0.0f, params.ultraBassDb) +
+                          std::max(0.0f, params.extraBassDb);
+  const double stackScale = rawSumDb > 14.0 ? (14.0 + (rawSumDb - 14.0) * 0.42) / rawSumDb : 1.0;
+
   subShelf_.setTargetCoefficients(
       BiquadFilter::design(
-          DSP_FILTER_LOW_SHELF, sampleRate_, 38.0, 0.707, params.subBassDb),
+          DSP_FILTER_LOW_SHELF, sampleRate_, 38.0, 0.707, params.subBassDb * stackScale),
       immediate);
   ultraPeak_.setTargetCoefficients(
       BiquadFilter::design(
-          DSP_FILTER_PEAK, sampleRate_, 60.0, 1.1, params.ultraBassDb),
+          DSP_FILTER_PEAK, sampleRate_, 60.0, 1.25, params.ultraBassDb * stackScale),
       immediate);
   extraPeak_.setTargetCoefficients(
       BiquadFilter::design(
-          DSP_FILTER_PEAK, sampleRate_, std::min(95.0, rangeMaxHz * 0.75), 1.0, params.extraBassDb),
+          DSP_FILTER_PEAK, sampleRate_, std::min(95.0, rangeMaxHz * 0.75), 1.15, params.extraBassDb * stackScale),
       immediate);
   clarityCut_.setTargetCoefficients(
       BiquadFilter::design(
@@ -104,29 +117,33 @@ void BassAndHarmonicEngine::processSample(float& l, float& r) noexcept {
     ultraPeak_.processSample(lowL, lowR, 0.02f);
     extraPeak_.processSample(lowL, lowR, 0.02f);
 
-    // Dynamic bass transient punch detector (fast attack minus slow release)
+    // Smooth ripple-free bass transient punch (8ms attack / 55ms decay vs 240ms baseline)
     if (punchAmount_ > 0.001f) {
       const float envIn = 0.5f * (std::abs(lowL) + std::abs(lowR));
-      punchEnvFast_ = flushDenormal(0.95f * punchEnvFast_ + 0.05f * envIn);
-      punchEnvSlow_ = flushDenormal(0.9985f * punchEnvSlow_ + 0.0015f * envIn);
+      const float fastC = envIn > punchEnvFast_ ? punchAttackCoeff_ : punchFastDecayCoeff_;
+      punchEnvFast_ = flushDenormal(fastC * punchEnvFast_ + (1.0f - fastC) * envIn);
+      const float slowC = envIn > punchEnvSlow_ ? punchFastDecayCoeff_ : punchSlowDecayCoeff_;
+      punchEnvSlow_ = flushDenormal(slowC * punchEnvSlow_ + (1.0f - slowC) * envIn);
       const float transient = std::max(0.0f, punchEnvFast_ - punchEnvSlow_);
-      const float punchGain = 1.0f + std::min(1.2f, transient * 4.5f * punchAmount_);
-      lowL *= punchGain;
-      lowR *= punchGain;
+      const float targetPunch = 1.0f + std::min(0.75f, transient * 2.8f * punchAmount_);
+      punchGainSmooth_ = flushDenormal(0.992f * punchGainSmooth_ + 0.008f * targetPunch);
+      lowL *= punchGainSmooth_;
+      lowR *= punchGainSmooth_;
+    } else {
+      punchGainSmooth_ = 1.0f;
     }
 
-    // Controlled bass compressor prevents boomy mud & clipping
-    if (bassCompAmount_ > 0.001f) {
-      const float peak = std::max(std::abs(lowL), std::abs(lowR));
-      const float c = peak > bassCompEnv_ ? 0.85f : 0.9992f;
-      bassCompEnv_ = flushDenormal(c * bassCompEnv_ + (1.0f - c) * peak);
-      const float threshold = 0.45f - bassCompAmount_ * 0.25f;
-      if (bassCompEnv_ > threshold) {
-        const float over = bassCompEnv_ / threshold;
-        const float compGain = std::pow(over, -0.55f * bassCompAmount_);
-        lowL *= compGain;
-        lowR *= compGain;
-      }
+    // Automatic headroom bass compressor (always protects against low-end overload)
+    const float effectiveComp = std::max(0.32f, bassCompAmount_);
+    const float peak = std::max(std::abs(lowL), std::abs(lowR));
+    const float c = peak > bassCompEnv_ ? bassCompAttackCoeff_ : bassCompReleaseCoeff_;
+    bassCompEnv_ = flushDenormal(c * bassCompEnv_ + (1.0f - c) * peak);
+    const float threshold = 0.55f - effectiveComp * 0.25f;
+    if (bassCompEnv_ > threshold) {
+      const float over = bassCompEnv_ / threshold;
+      const float compGain = std::pow(over, -0.68f * effectiveComp);
+      lowL *= compGain;
+      lowR *= compGain;
     }
   }
 
@@ -172,9 +189,9 @@ void BassAndHarmonicEngine::processSample(float& l, float& r) noexcept {
     harmonicR = synthR;
   }
 
-  // Transparent distortion protection on low band only above -1.5 dBFS headroom
+  // Transparent distortion protection on low band only above -0.8 dBFS headroom
   auto protectClip = [](float x) noexcept {
-    constexpr float kKnee = 0.84f;
+    constexpr float kKnee = 0.90f;
     const float ax = std::abs(x);
     if (ax <= kKnee) return x;
     const float over = std::tanh((ax - kKnee) / (1.0f - kKnee)) * (1.0f - kKnee);

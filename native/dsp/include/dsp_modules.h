@@ -104,7 +104,13 @@ class BassAndHarmonicEngine {
 
   float punchEnvFast_{0.0f};
   float punchEnvSlow_{0.0f};
+  float punchGainSmooth_{1.0f};
+  float punchAttackCoeff_{0.99f};
+  float punchFastDecayCoeff_{0.999f};
+  float punchSlowDecayCoeff_{0.9999f};
   float bassCompEnv_{0.0f};
+  float bassCompAttackCoeff_{0.99f};
+  float bassCompReleaseCoeff_{0.9995f};
   float prevMonoLow_{0.0f};
   float subFlipSignL_{1.0f};
   float subFlipSignR_{1.0f};
@@ -221,6 +227,8 @@ class LoudnessAndLimiterModule {
   float attackCoeff_{0.9f};
   float releaseCoeff_{0.999f};
   float limiterGain_{1.0f};
+  float heldTargetGain_{1.0f};
+  int lookaheadHoldCounter_{0};
   float limiterGrDb_{0.0f};
   float lastTruePeakLin_{0.0f};
 };

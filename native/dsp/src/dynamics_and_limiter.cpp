@@ -168,6 +168,8 @@ void LoudnessAndLimiterModule::reset() noexcept {
   shortTermLufs_ = -60.0f;
   agcGainLin_ = 1.0f;
   limiterGain_ = 1.0f;
+  heldTargetGain_ = 1.0f;
+  lookaheadHoldCounter_ = 0;
   limiterGrDb_ = 0.0f;
   lastTruePeakLin_ = 0.0f;
 }
@@ -262,11 +264,22 @@ void LoudnessAndLimiterModule::processSample(float& l, float& r) noexcept {
     return;
   }
 
-  const float requiredGain = truePeak > ceilingLin_ ? (ceilingLin_ / truePeak) : 1.0f;
-  if (requiredGain < limiterGain_) {
-    limiterGain_ = attackCoeff_ * limiterGain_ + (1.0f - attackCoeff_) * requiredGain;
+  const float instantRequired = truePeak > ceilingLin_ ? (ceilingLin_ / truePeak) : 1.0f;
+  if (instantRequired <= heldTargetGain_) {
+    heldTargetGain_ = instantRequired;
+    lookaheadHoldCounter_ = lookaheadSamples_;
+  } else if (lookaheadHoldCounter_ > 0) {
+    --lookaheadHoldCounter_;
   } else {
-    limiterGain_ = releaseCoeff_ * limiterGain_ + (1.0f - releaseCoeff_) * requiredGain;
+    heldTargetGain_ = instantRequired;
+  }
+
+  // Fast look-ahead attack so gain reduction completes cleanly before delayed transient arrives
+  const float effectiveAttack = std::min(attackCoeff_, 0.90f);
+  if (heldTargetGain_ < limiterGain_) {
+    limiterGain_ = effectiveAttack * limiterGain_ + (1.0f - effectiveAttack) * heldTargetGain_;
+  } else {
+    limiterGain_ = releaseCoeff_ * limiterGain_ + (1.0f - releaseCoeff_) * heldTargetGain_;
   }
   limiterGain_ = std::min(1.0f, limiterGain_);
 

@@ -127,12 +127,12 @@ class _NearbyPartyScreenState extends State<NearbyPartyScreen> {
               ? (sync.isHost ? 'Hosting Live Audio' : 'Receiver Audio Sync')
               : '1-Tap Audio Sync',
           subtitle: sync.isHost
-              ? 'Session ${sync.sessionId} • ${sync.connectedReceivers.length} device(s) synced'
+              ? 'Session ${sync.sessionId} • Play any song on this phone, receivers will auto-sync (${sync.connectedReceivers.length} connected)'
               : sync.status == SyncSessionStatus.receiverSynced
-                  ? 'Connected & playing Host audio live'
+                  ? 'Connected to Host! Audio will play automatically here'
                   : sync.status == SyncSessionStatus.discovering
-                      ? 'Scanning nearby Wi-Fi devices automatically...'
-                      : 'Tap Host on speaker phone, or Connect on other phones',
+                      ? 'Scanning nearby Wi-Fi / Hotspot / Wi-Fi Direct Hosts...'
+                      : 'Phone 1: tap Start Host • Phone 2: tap Connect (use same Wi-Fi/Hotspot or Wi-Fi Direct)',
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [

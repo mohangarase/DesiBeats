@@ -32,6 +32,7 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.UUID
@@ -55,6 +56,7 @@ class MultiDeviceSyncManager(
         const val SERVICE_INSTANCE = "DesiBeatsSync"
         const val SERVICE_TYPE = "_desibeats_sync._tcp"
         const val CONTROL_PORT = 45890
+        const val BEACON_PORT = 45891
         const val RECEIVER_UDP_PORT = 45892
         private const val TARGET_JITTER_PACKETS = 3 // ~60ms @ 20ms/packet
         private const val TARGET_JITTER_MS = 60L
@@ -106,6 +108,8 @@ class MultiDeviceSyncManager(
     private var hostUdpSocket: DatagramSocket? = null
     private var tcpAcceptThread: Thread? = null
     private var hostAudioThread: Thread? = null
+    private var hostBeaconThread: Thread? = null
+    private var hostBeaconSocket: DatagramSocket? = null
     private var localServiceInfo: WifiP2pDnsSdServiceInfo? = null
     private val receiversById = ConcurrentHashMap<String, ConnectedReceiverClient>()
     private val pendingOutgoingInvites = ConcurrentHashMap<String, PendingOutgoingInvite>()
@@ -113,12 +117,15 @@ class MultiDeviceSyncManager(
 
     // Receiver networking & sync state
     private val receiverRunning = AtomicBoolean(false)
+    private val beaconListenerRunning = AtomicBoolean(false)
     private var receiverTcpSocket: Socket? = null
     private var receiverTcpWriter: BufferedWriter? = null
     private var receiverUdpSocket: DatagramSocket? = null
+    private var receiverBeaconSocket: DatagramSocket? = null
     private var receiverControlThread: Thread? = null
     private var receiverUdpThread: Thread? = null
     private var receiverFeederThread: Thread? = null
+    private var receiverBeaconThread: Thread? = null
     private var clockSyncThread: Thread? = null
     private var connectedHostAddress: InetAddress? = null
     private val jitterBuffer = AudioJitterBuffer()
@@ -129,6 +136,7 @@ class MultiDeviceSyncManager(
     private val syncedPlaying = AtomicBoolean(false)
     private val syncedSpeedBits = AtomicInteger(java.lang.Float.floatToRawIntBits(1.0f))
     private val clockOffsetUs = AtomicLong(0L)
+    private val clockSynced = AtomicBoolean(false)
     private val bestRttUs = AtomicLong(Long.MAX_VALUE)
     private val lastRttMs = AtomicLong(0L)
     private val lastDriftMs = AtomicInteger(0)
@@ -300,6 +308,7 @@ class MultiDeviceSyncManager(
 
         startTcpControlServer()
         startHostAudioBroadcaster()
+        startHostBeaconThread()
 
         val mgr = wifiP2pManager ?: return false
         val ch = p2pChannel ?: return false
@@ -405,6 +414,15 @@ class MultiDeviceSyncManager(
 
     @SuppressLint("MissingPermission")
     fun sendConnectionRequestToPeer(deviceAddress: String, asHostInvite: Boolean): Boolean {
+        if (deviceAddress.startsWith("lan:") && !asHostInvite) {
+            val ipStr = deviceAddress.removePrefix("lan:")
+            val hostAddr = runCatching { InetAddress.getByName(ipStr) }.getOrNull() ?: return false
+            connectedHostAddress = hostAddr
+            emitSessionChanged("connecting")
+            connectReceiverTcp(hostAddr, sendJoinRequest = true, attempt = 0)
+            return true
+        }
+
         if (!hasSyncPermissions() || !ensureP2pInitialized()) return false
         val peer = discoveredPeers[deviceAddress]
         val existingClient = receiversById[deviceAddress]
@@ -451,12 +469,16 @@ class MultiDeviceSyncManager(
             return false
         }
         stopAllSessions(notifyRemote = false)
+        discoveredPeers.clear()
         this.localDeviceName = deviceName.ifBlank { Build.MODEL ?: "DesiBeats Receiver" }
         role.set(Role.RECEIVER.ordinal)
-        val mgr = wifiP2pManager ?: return false
-        val ch = p2pChannel ?: return false
-        registerDnsSdService(mgr, ch)
-        discoverPeersAndServices()
+        startReceiverBeaconListenerThread()
+        val mgr = wifiP2pManager
+        val ch = p2pChannel
+        if (mgr != null && ch != null) {
+            registerDnsSdService(mgr, ch)
+            discoverPeersAndServices()
+        }
         emitSessionChanged("receiver_discovering")
         return true
     }
@@ -475,6 +497,9 @@ class MultiDeviceSyncManager(
                     put("hostName", localDeviceName)
                     put("generation", trackGeneration.get())
                 })
+                if (nativeAudioEngine.isPlaying()) {
+                    nativeAudioEngine.setHostTapEnabled(true)
+                }
                 lastPlaybackStateJson?.let { snapshot ->
                     sendJson(pending.writer, JSONObject(snapshot.toString()).apply {
                         put("type", "SYNC_SNAPSHOT")
@@ -654,6 +679,8 @@ class MultiDeviceSyncManager(
 
         hostRunning.set(false)
         receiverRunning.set(false)
+        beaconListenerRunning.set(false)
+        clockSynced.set(false)
         nativeAudioEngine.setHostTapEnabled(false)
         if (prevRole == Role.RECEIVER) {
             nativeAudioEngine.exitReceiverMode()
@@ -664,6 +691,8 @@ class MultiDeviceSyncManager(
         tcpServerSocket = null
         runCatching { hostUdpSocket?.close() }
         hostUdpSocket = null
+        runCatching { hostBeaconSocket?.close() }
+        hostBeaconSocket = null
         receiversById.values.forEach { runCatching { it.socket.close() } }
         receiversById.clear()
         pendingIncomingRequests.clear()
@@ -674,6 +703,8 @@ class MultiDeviceSyncManager(
         receiverTcpWriter = null
         runCatching { receiverUdpSocket?.close() }
         receiverUdpSocket = null
+        runCatching { receiverBeaconSocket?.close() }
+        receiverBeaconSocket = null
         connectedHostAddress = null
 
         val mgr = wifiP2pManager
@@ -725,6 +756,7 @@ class MultiDeviceSyncManager(
         val peerIp = socket.inetAddress
         val fallbackId = peerIp.hostAddress ?: UUID.randomUUID().toString()
         Thread({
+            var registeredKey = fallbackId
             try {
                 socket.tcpNoDelay = true
                 val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
@@ -738,6 +770,7 @@ class MultiDeviceSyncManager(
                         "JOIN_REQUEST" -> {
                             val reqId = msg.optString("requestId", UUID.randomUUID().toString())
                             val peerId = msg.optString("deviceId", fallbackId)
+                            registeredKey = peerId
                             val peerName = msg.optString("deviceName", "Receiver")
                             val udpPort = msg.optInt("udpPort", RECEIVER_UDP_PORT)
                             val client = ConnectedReceiverClient(
@@ -840,7 +873,7 @@ class MultiDeviceSyncManager(
                 }
             } catch (_: Throwable) {
             } finally {
-                val removed = receiversById.remove(fallbackId)
+                val removed = receiversById.remove(registeredKey) ?: receiversById.remove(fallbackId)
                 if (removed != null) {
                     emitConnectedReceivers()
                     emitError("DEVICE_DISCONNECTED", "${removed.deviceName} disconnected")
@@ -938,6 +971,8 @@ class MultiDeviceSyncManager(
         attempt: Int
     ) {
         receiverRunning.set(true)
+        clockSynced.set(false)
+        bestRttUs.set(Long.MAX_VALUE)
         receiverControlThread = Thread({
             var intentionalStop = false
             try {
@@ -1009,6 +1044,7 @@ class MultiDeviceSyncManager(
                                     val cur = clockOffsetUs.get()
                                     clockOffsetUs.set((cur * 4L + offset) / 5L)
                                 }
+                                clockSynced.set(true)
                             }
                         }
                         "PLAY", "RESUME", "PAUSE", "NEXT", "PREVIOUS", "SEEK", "SET_SPEED", "TRACK_INFO", "SYNC_SNAPSHOT" -> {
@@ -1165,6 +1201,8 @@ class MultiDeviceSyncManager(
 
         receiverFeederThread = Thread({
             var diagCounter = 0
+            var fedPackets = 0L
+            var consecutiveHighDrift = 0
             while (receiverRunning.get()) {
                 try {
                     if (!syncedPlaying.get()) {
@@ -1172,13 +1210,16 @@ class MultiDeviceSyncManager(
                         continue
                     }
 
-                    // Respect scheduled start timestamp during initial burst stabilization
-                    val schedUs = scheduledStartHostUs.get()
+                    // Respect scheduled start timestamp only once local clock offset is calibrated
+                    val isSyncedClock = clockSynced.get()
                     val estHostNowUs = nowMicros() + clockOffsetUs.get()
-                    if (schedUs > estHostNowUs && (schedUs - estHostNowUs) < 250_000L) {
-                        val waitMs = ((schedUs - estHostNowUs) / 1000L).coerceIn(1L, 30L)
-                        Thread.sleep(waitMs)
-                        continue
+                    if (isSyncedClock) {
+                        val schedUs = scheduledStartHostUs.get()
+                        if (schedUs > estHostNowUs && (schedUs - estHostNowUs) < 250_000L) {
+                            val waitMs = ((schedUs - estHostNowUs) / 1000L).coerceIn(1L, 30L)
+                            Thread.sleep(waitMs)
+                            continue
+                        }
                     }
 
                     val polled = jitterBuffer.pollNextOrConceal(TARGET_JITTER_PACKETS)
@@ -1193,28 +1234,39 @@ class MultiDeviceSyncManager(
                         srcSampleRate = pkt.sampleRate,
                         positionMs = pkt.positionMs
                     )
+                    fedPackets++
 
-                    // 3-tier automatic drift correction against Host's timestamp
-                    val actualRecvPosMs = nativeAudioEngine.getPositionMs()
-                    val expectedHostPosMs = pkt.positionMs +
-                        ((estHostNowUs - pkt.hostTimestampUs) / 1000L)
-                    val driftMs = (actualRecvPosMs - expectedHostPosMs).toInt()
-                    lastDriftMs.set(driftMs)
+                    var driftMs = 0
+                    if (isSyncedClock && fedPackets > 12) {
+                        val actualRecvPosMs = nativeAudioEngine.getPositionMs()
+                        val expectedHostPosMs = pkt.positionMs +
+                            ((estHostNowUs - pkt.hostTimestampUs) / 1000L)
+                        driftMs = (actualRecvPosMs - expectedHostPosMs).toInt()
+                        lastDriftMs.set(driftMs)
 
-                    val absDrift = abs(driftMs)
-                    when {
-                        absDrift <= 8 -> {
-                            nativeAudioEngine.setDriftCorrectionRatio(1.0f)
+                        val absDrift = abs(driftMs)
+                        when {
+                            absDrift <= 10 -> {
+                                consecutiveHighDrift = 0
+                                nativeAudioEngine.setDriftCorrectionRatio(1.0f)
+                            }
+                            absDrift <= 220 -> {
+                                consecutiveHighDrift = 0
+                                val ratio = (1.0f - driftMs * 0.00035f).coerceIn(0.975f, 1.025f)
+                                nativeAudioEngine.setDriftCorrectionRatio(ratio)
+                            }
+                            else -> {
+                                consecutiveHighDrift++
+                                if (consecutiveHighDrift >= 3) {
+                                    consecutiveHighDrift = 0
+                                    resyncCount.incrementAndGet()
+                                    nativeAudioEngine.resetReceiverBuffer(expectedHostPosMs.coerceAtLeast(0L))
+                                    nativeAudioEngine.setDriftCorrectionRatio(1.0f)
+                                }
+                            }
                         }
-                        absDrift <= 120 -> {
-                            val ratio = (1.0f - driftMs * 0.0004f).coerceIn(0.975f, 1.025f)
-                            nativeAudioEngine.setDriftCorrectionRatio(ratio)
-                        }
-                        else -> {
-                            resyncCount.incrementAndGet()
-                            nativeAudioEngine.resetReceiverBuffer(expectedHostPosMs.coerceAtLeast(0L))
-                            nativeAudioEngine.setDriftCorrectionRatio(1.0f)
-                        }
+                    } else {
+                        nativeAudioEngine.setDriftCorrectionRatio(1.0f)
                     }
 
                     if (++diagCounter % 20 == 0) {
@@ -1239,6 +1291,91 @@ class MultiDeviceSyncManager(
             priority = Thread.MAX_PRIORITY
             start()
         }
+    }
+
+    private fun startHostBeaconThread() {
+        hostBeaconThread = Thread({
+            val sock = runCatching {
+                DatagramSocket().apply { broadcast = true }
+            }.getOrNull() ?: return@Thread
+            hostBeaconSocket = sock
+            val msgBytes = JSONObject().apply {
+                put("magic", "DBSYNC_BEACON")
+                put("sessionId", sessionId)
+                put("deviceName", localDeviceName)
+                put("port", CONTROL_PORT)
+            }.toString().toByteArray(Charsets.UTF_8)
+
+            while (hostRunning.get() && !sock.isClosed) {
+                try {
+                    val sentTargets = HashSet<String>()
+                    fun sendTo(addr: InetAddress) {
+                        val key = addr.hostAddress ?: return
+                        if (sentTargets.add(key)) {
+                            runCatching {
+                                sock.send(DatagramPacket(msgBytes, msgBytes.size, addr, BEACON_PORT))
+                            }
+                        }
+                    }
+                    sendTo(InetAddress.getByName("255.255.255.255"))
+                    val ifaces = runCatching { NetworkInterface.getNetworkInterfaces() }.getOrNull()
+                    if (ifaces != null) {
+                        while (ifaces.hasMoreElements()) {
+                            val ni = ifaces.nextElement()
+                            if (!ni.isUp || ni.isLoopback) continue
+                            for (ia in ni.interfaceAddresses) {
+                                ia.broadcast?.let { sendTo(it) }
+                            }
+                        }
+                    }
+                } catch (_: Throwable) {
+                }
+                Thread.sleep(1200)
+            }
+            runCatching { sock.close() }
+        }, "DesiBeats-HostBeacon").apply { start() }
+    }
+
+    private fun startReceiverBeaconListenerThread() {
+        if (beaconListenerRunning.getAndSet(true)) return
+        receiverBeaconThread = Thread({
+            val sock = runCatching {
+                DatagramSocket(null).apply {
+                    reuseAddress = true
+                    broadcast = true
+                    bind(InetSocketAddress(BEACON_PORT))
+                }
+            }.getOrNull()
+            if (sock == null) {
+                beaconListenerRunning.set(false)
+                return@Thread
+            }
+            receiverBeaconSocket = sock
+            val buf = ByteArray(1024)
+            val dp = DatagramPacket(buf, buf.size)
+            while (beaconListenerRunning.get() && !sock.isClosed) {
+                try {
+                    sock.receive(dp)
+                    val str = String(dp.data, 0, dp.length, Charsets.UTF_8)
+                    val json = runCatching { JSONObject(str) }.getOrNull() ?: continue
+                    if (json.optString("magic") != "DBSYNC_BEACON") continue
+                    val ip = dp.address?.hostAddress ?: continue
+                    val sid = json.optString("sessionId")
+                    val hostName = json.optString("deviceName", "DesiBeats Host")
+                    val key = "lan:$ip"
+                    discoveredPeers[key] = PeerMetadata(
+                        deviceAddress = key,
+                        deviceName = hostName,
+                        sessionId = sid,
+                        role = "host",
+                        p2pStatus = WifiP2pDevice.AVAILABLE
+                    )
+                    emitPeersSnapshot()
+                } catch (_: Throwable) {
+                }
+            }
+            runCatching { sock.close() }
+        }, "DesiBeats-RecvBeacon").apply { start() }
     }
 
     private fun nowMicros(): Long = System.nanoTime() / 1000L

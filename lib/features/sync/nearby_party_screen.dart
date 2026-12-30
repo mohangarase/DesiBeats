@@ -299,12 +299,13 @@ class _NearbyPartyScreenState extends State<NearbyPartyScreen> {
           ),
         ),
         const SizedBox(height: 12),
-        if (nearbyDevices.isNotEmpty || sync.status == SyncSessionStatus.discovering)
+        if (!sync.isHost &&
+            (nearbyDevices.isNotEmpty || sync.status == SyncSessionStatus.discovering))
           _PartyCard(
             title: 'Nearby Devices (${nearbyDevices.length})',
             subtitle: nearbyDevices.isEmpty
-                ? 'Searching nearby phones... make sure Wi-Fi is ON'
-                : 'Tap Connect on a device name to start audio sync',
+                ? 'Searching nearby phones via Wi-Fi Direct... keep Host screen open'
+                : 'Tap Connect on Host phone name to start audio sync',
             trailing: IconButton(
               icon: const Icon(Icons.refresh_rounded),
               onPressed: sync.discoverNearbyDevices,

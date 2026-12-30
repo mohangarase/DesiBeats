@@ -239,7 +239,7 @@ class AudioSyncProvider extends ChangeNotifier
 
   void _startAutoDiscoveryLoop() {
     _discoveryPollTimer?.cancel();
-    _discoveryPollTimer = Timer.periodic(const Duration(seconds: 4), (_) {
+    _discoveryPollTimer = Timer.periodic(const Duration(seconds: 6), (_) {
       if (_disposed || _status != SyncSessionStatus.discovering) {
         _discoveryPollTimer?.cancel();
         return;

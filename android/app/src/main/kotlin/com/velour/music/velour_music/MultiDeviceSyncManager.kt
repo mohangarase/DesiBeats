@@ -69,7 +69,9 @@ class MultiDeviceSyncManager(
         var deviceName: String,
         var sessionId: String? = null,
         var role: String = "unknown",
-        var p2pStatus: Int = WifiP2pDevice.AVAILABLE
+        var p2pStatus: Int = WifiP2pDevice.AVAILABLE,
+        var p2pSsid: String? = null,
+        var p2pPassphrase: String? = null
     )
 
     private data class ConnectedReceiverClient(
@@ -118,6 +120,7 @@ class MultiDeviceSyncManager(
     // Receiver networking & sync state
     private val receiverRunning = AtomicBoolean(false)
     private val beaconListenerRunning = AtomicBoolean(false)
+    private val serviceRequestActive = AtomicBoolean(false)
     private var receiverTcpSocket: Socket? = null
     private var receiverTcpWriter: BufferedWriter? = null
     private var receiverUdpSocket: DatagramSocket? = null
@@ -165,6 +168,7 @@ class MultiDeviceSyncManager(
                     }
                 }
                 WifiP2pManager.WIFI_P2P_PEERS_CHANGED_ACTION -> {
+                    if (role.get() == Role.HOST.ordinal) return
                     val mgr = wifiP2pManager ?: return
                     val ch = p2pChannel ?: return
                     if (!hasSyncPermissions()) return
@@ -176,7 +180,9 @@ class MultiDeviceSyncManager(
                                 deviceName = dev.deviceName ?: existing?.deviceName ?: "Android Device",
                                 sessionId = existing?.sessionId,
                                 role = existing?.role ?: "peer",
-                                p2pStatus = dev.status
+                                p2pStatus = dev.status,
+                                p2pSsid = existing?.p2pSsid,
+                                p2pPassphrase = existing?.p2pPassphrase
                             )
                         }
                         emitPeersSnapshot()
@@ -325,25 +331,58 @@ class MultiDeviceSyncManager(
     private fun createHostGroupAndService(mgr: WifiP2pManager, ch: WifiP2pManager.Channel) {
         mgr.createGroup(ch, object : WifiP2pManager.ActionListener {
             override fun onSuccess() {
-                registerDnsSdService(mgr, ch)
-                discoverPeersAndServices()
+                fetchGroupCredentialsAndRegisterService(mgr, ch, attempt = 0)
             }
 
             override fun onFailure(reason: Int) {
-                registerDnsSdService(mgr, ch)
-                discoverPeersAndServices()
+                // Even if group already existed, request current group info & advertise service
+                fetchGroupCredentialsAndRegisterService(mgr, ch, attempt = 0)
             }
         })
     }
 
     @SuppressLint("MissingPermission")
-    private fun registerDnsSdService(mgr: WifiP2pManager, ch: WifiP2pManager.Channel) {
-        val record = mapOf(
+    private fun fetchGroupCredentialsAndRegisterService(
+        mgr: WifiP2pManager,
+        ch: WifiP2pManager.Channel,
+        attempt: Int
+    ) {
+        if (role.get() != Role.HOST.ordinal) return
+        mgr.requestGroupInfo(ch) { group ->
+            if (group != null && !group.networkName.isNullOrBlank()) {
+                registerDnsSdService(
+                    mgr,
+                    ch,
+                    p2pSsid = group.networkName,
+                    p2pPassphrase = group.passphrase
+                )
+            } else if (attempt < 5) {
+                mainHandler.postDelayed({
+                    fetchGroupCredentialsAndRegisterService(mgr, ch, attempt + 1)
+                }, 350L)
+            } else {
+                registerDnsSdService(mgr, ch, p2pSsid = null, p2pPassphrase = null)
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun registerDnsSdService(
+        mgr: WifiP2pManager,
+        ch: WifiP2pManager.Channel,
+        p2pSsid: String? = null,
+        p2pPassphrase: String? = null
+    ) {
+        val record = mutableMapOf(
             "sessionId" to sessionId,
             "name" to localDeviceName,
             "role" to if (role.get() == Role.HOST.ordinal) "host" else "receiver",
             "port" to CONTROL_PORT.toString()
         )
+        if (!p2pSsid.isNullOrBlank() && !p2pPassphrase.isNullOrBlank()) {
+            record["ssid"] = p2pSsid
+            record["psk"] = p2pPassphrase
+        }
         val info = WifiP2pDnsSdServiceInfo.newInstance(SERVICE_INSTANCE, SERVICE_TYPE, record)
         localServiceInfo = info
         mgr.clearLocalServices(ch, object : WifiP2pManager.ActionListener {
@@ -385,29 +424,39 @@ class MultiDeviceSyncManager(
                 val sid = txtRecord["sessionId"]
                 val name = txtRecord["name"] ?: srcDevice.deviceName ?: "DesiBeats Device"
                 val peerRole = txtRecord["role"] ?: "host"
+                val ssid = txtRecord["ssid"]
+                val psk = txtRecord["psk"]
+                val existing = discoveredPeers[srcDevice.deviceAddress]
                 discoveredPeers[srcDevice.deviceAddress] = PeerMetadata(
                     deviceAddress = srcDevice.deviceAddress,
                     deviceName = name,
-                    sessionId = sid,
+                    sessionId = sid ?: existing?.sessionId,
                     role = peerRole,
-                    p2pStatus = srcDevice.status
+                    p2pStatus = srcDevice.status,
+                    p2pSsid = ssid ?: existing?.p2pSsid,
+                    p2pPassphrase = psk ?: existing?.p2pPassphrase
                 )
                 emitPeersSnapshot()
             }
         )
 
-        mgr.clearServiceRequests(ch, object : WifiP2pManager.ActionListener {
-            override fun onSuccess() {
-                val req = WifiP2pDnsSdServiceRequest.newInstance()
-                serviceListeners.add(req)
-                mgr.addServiceRequest(ch, req, null)
-                mgr.discoverServices(ch, null)
-            }
+        if (serviceRequestActive.compareAndSet(false, true)) {
+            mgr.clearServiceRequests(ch, object : WifiP2pManager.ActionListener {
+                override fun onSuccess() {
+                    val req = WifiP2pDnsSdServiceRequest.newInstance()
+                    serviceListeners.add(req)
+                    mgr.addServiceRequest(ch, req, null)
+                    mgr.discoverServices(ch, null)
+                }
 
-            override fun onFailure(reason: Int) {
-                mgr.discoverPeers(ch, null)
-            }
-        })
+                override fun onFailure(reason: Int) {
+                    serviceRequestActive.set(false)
+                    mgr.discoverPeers(ch, null)
+                }
+            })
+        } else {
+            mgr.discoverServices(ch, null)
+        }
         mgr.discoverPeers(ch, null)
         return true
     }
@@ -446,10 +495,23 @@ class MultiDeviceSyncManager(
         val ch = p2pChannel ?: return false
         pendingTargetConnectAddress = deviceAddress
         pendingTargetRoleForConnect = if (asHostInvite) Role.HOST else Role.RECEIVER
-        val config = WifiP2pConfig().apply {
-            this.deviceAddress = deviceAddress
-            wps.setup = WpsInfo.PBC
-            groupOwnerIntent = if (asHostInvite) 15 else 0
+
+        val ssid = peer?.p2pSsid
+        val psk = peer?.p2pPassphrase
+        val config = if (!asHostInvite && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            !ssid.isNullOrBlank() && !psk.isNullOrBlank()
+        ) {
+            // Silent zero-dialog P2P group join directly to Host's GO on Android 10+
+            WifiP2pConfig.Builder()
+                .setNetworkName(ssid)
+                .setPassphrase(psk)
+                .build()
+        } else {
+            WifiP2pConfig().apply {
+                this.deviceAddress = deviceAddress
+                wps.setup = WpsInfo.PBC
+                groupOwnerIntent = if (asHostInvite) 15 else 0
+            }
         }
         mgr.connect(ch, config, object : WifiP2pManager.ActionListener {
             override fun onSuccess() {
@@ -463,6 +525,7 @@ class MultiDeviceSyncManager(
         return true
     }
 
+    @SuppressLint("MissingPermission")
     fun startReceiverStandby(deviceName: String): Boolean {
         if (!hasSyncPermissions() || !ensureP2pInitialized()) {
             emitError("CONNECTION_FAILED", "Wi-Fi Direct permission or hardware unavailable")
@@ -476,8 +539,18 @@ class MultiDeviceSyncManager(
         val mgr = wifiP2pManager
         val ch = p2pChannel
         if (mgr != null && ch != null) {
-            registerDnsSdService(mgr, ch)
-            discoverPeersAndServices()
+            // Clear any stale cached P2P group on Receiver before discovering/connecting
+            mgr.removeGroup(ch, object : WifiP2pManager.ActionListener {
+                override fun onSuccess() {
+                    registerDnsSdService(mgr, ch)
+                    discoverPeersAndServices()
+                }
+
+                override fun onFailure(reason: Int) {
+                    registerDnsSdService(mgr, ch)
+                    discoverPeersAndServices()
+                }
+            })
         }
         emitSessionChanged("receiver_discovering")
         return true
@@ -571,6 +644,7 @@ class MultiDeviceSyncManager(
         val mgr = wifiP2pManager ?: return
         val ch = p2pChannel ?: return
         if (!hasSyncPermissions()) return
+        serviceRequestActive.set(false)
         runCatching {
             mgr.stopPeerDiscovery(ch, null)
             mgr.clearServiceRequests(ch, null)
@@ -680,6 +754,7 @@ class MultiDeviceSyncManager(
         hostRunning.set(false)
         receiverRunning.set(false)
         beaconListenerRunning.set(false)
+        serviceRequestActive.set(false)
         clockSynced.set(false)
         nativeAudioEngine.setHostTapEnabled(false)
         if (prevRole == Role.RECEIVER) {
@@ -956,13 +1031,55 @@ class MultiDeviceSyncManager(
             }
             return
         }
+        if (role.get() == Role.HOST.ordinal && info.isGroupOwner) {
+            val mgr = wifiP2pManager
+            val ch = p2pChannel
+            if (mgr != null && ch != null) {
+                fetchGroupCredentialsAndRegisterService(mgr, ch, attempt = 0)
+            }
+            return
+        }
         val goAddr = info.groupOwnerAddress ?: return
         if (role.get() == Role.RECEIVER.ordinal && !info.isGroupOwner) {
             connectedHostAddress = goAddr
             if (!receiverRunning.get()) {
                 connectReceiverTcp(goAddr, sendJoinRequest = true, attempt = 0)
             }
+        } else if (role.get() == Role.RECEIVER.ordinal && info.isGroupOwner) {
+            emitError(
+                "CONNECTION_FAILED",
+                "Receiver became P2P Group Owner unexpectedly. Tap Connect again to join Host."
+            )
+            val mgr = wifiP2pManager
+            val ch = p2pChannel
+            if (mgr != null && ch != null) {
+                runCatching { mgr.removeGroup(ch, null) }
+            }
         }
+    }
+
+    private fun findLocalAddressInSameSubnet(targetHost: InetAddress): InetAddress? {
+        val targetBytes = targetHost.address
+        if (targetBytes.size != 4) return null
+        val ifaces = runCatching { NetworkInterface.getNetworkInterfaces() }.getOrNull()
+            ?: return null
+        while (ifaces.hasMoreElements()) {
+            val ni = ifaces.nextElement()
+            if (!ni.isUp || ni.isLoopback) continue
+            val addrs = ni.inetAddresses
+            while (addrs.hasMoreElements()) {
+                val addr = addrs.nextElement()
+                val b = addr.address
+                if (b.size == 4 &&
+                    b[0] == targetBytes[0] &&
+                    b[1] == targetBytes[1] &&
+                    b[2] == targetBytes[2]
+                ) {
+                    return addr
+                }
+            }
+        }
+        return null
     }
 
     private fun connectReceiverTcp(
@@ -976,7 +1093,17 @@ class MultiDeviceSyncManager(
         receiverControlThread = Thread({
             var intentionalStop = false
             try {
+                // Force binding to P2P/same-subnet interface IP so cellular data never intercepts 192.168.49.1
+                var localBindIp: InetAddress? = null
+                for (wait in 0 until 6) {
+                    localBindIp = findLocalAddressInSameSubnet(hostAddr)
+                    if (localBindIp != null || !receiverRunning.get()) break
+                    Thread.sleep(300)
+                }
                 val sock = Socket()
+                if (localBindIp != null) {
+                    sock.bind(InetSocketAddress(localBindIp, 0))
+                }
                 sock.connect(InetSocketAddress(hostAddr, CONTROL_PORT), 4000)
                 sock.tcpNoDelay = true
                 receiverTcpSocket = sock
@@ -1070,12 +1197,8 @@ class MultiDeviceSyncManager(
                     }
                 }
             } catch (e: Throwable) {
-                if (!intentionalStop && receiverRunning.get() && attempt < 3) {
-                    val backoff = when (attempt) {
-                        0 -> 800L
-                        1 -> 1600L
-                        else -> 3000L
-                    }
+                if (!intentionalStop && receiverRunning.get() && attempt < 7) {
+                    val backoff = if (attempt < 3) 600L else 1200L
                     mainHandler.postDelayed({
                         if (role.get() == Role.RECEIVER.ordinal) {
                             connectReceiverTcp(hostAddr, sendJoinRequest = true, attempt = attempt + 1)

@@ -1123,6 +1123,10 @@ class AudioSyncProvider extends ChangeNotifier
             .whereType<Map>()
             .map((m) => SyncPeerDevice.fromMap(Map<String, dynamic>.from(m)))
             .toList(growable: false);
+        if (_discoveredPeers.isNotEmpty &&
+            (_lastError?.message.contains('Wi-Fi Direct is disabled') ?? false)) {
+          _clearError();
+        }
         notifyListeners();
 
       case 'incoming_join_request':

@@ -10,6 +10,7 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.location.LocationManager
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
 import android.net.wifi.WpsInfo
@@ -167,7 +168,10 @@ class MultiDeviceSyncManager(
                         WifiP2pManager.EXTRA_WIFI_STATE,
                         WifiP2pManager.WIFI_P2P_STATE_DISABLED
                     )
-                    if (state != WifiP2pManager.WIFI_P2P_STATE_ENABLED && !isHotspotActive()) {
+                    if (state != WifiP2pManager.WIFI_P2P_STATE_ENABLED &&
+                        !isHotspotActive() &&
+                        !isWifiEnabled()
+                    ) {
                         emitError("CONNECTION_FAILED", "Wi-Fi Direct is disabled on this device.")
                     }
                 }
@@ -253,6 +257,8 @@ class MultiDeviceSyncManager(
             val isApIface = name.startsWith("ap") ||
                 name.startsWith("swlan") ||
                 name.startsWith("softap") ||
+                name.startsWith("bridge") ||
+                name.startsWith("tether") ||
                 name == "wlan1" ||
                 name == "wlan2"
             val isPotentialWifiAp = wifiOff && name.startsWith("wlan")
@@ -270,6 +276,9 @@ class MultiDeviceSyncManager(
 
     private fun getLocalHotspotOrLanIp(): String? {
         val ifaces = runCatching { NetworkInterface.getNetworkInterfaces() }.getOrNull() ?: return null
+        var bestApPrivate: String? = null
+        var fallbackAp: String? = null
+        var bestWlanPrivate: String? = null
         var fallbackWlanIp: String? = null
         while (ifaces.hasMoreElements()) {
             val ni = ifaces.nextElement()
@@ -278,20 +287,47 @@ class MultiDeviceSyncManager(
             val isApIface = name.startsWith("ap") ||
                 name.startsWith("swlan") ||
                 name.startsWith("softap") ||
+                name.startsWith("bridge") ||
+                name.startsWith("tether") ||
                 name == "wlan1" ||
                 name == "wlan2"
             val isWlan = name.startsWith("wlan")
+            if (!isApIface && !isWlan) continue
             val addrs = ni.inetAddresses
             while (addrs.hasMoreElements()) {
                 val addr = addrs.nextElement()
                 if (addr is Inet4Address && !addr.isLoopbackAddress) {
                     val host = addr.hostAddress ?: continue
-                    if (isApIface) return host
-                    if (isWlan && fallbackWlanIp == null) fallbackWlanIp = host
+                    val isLan192Or172 = host.startsWith("192.168.") || host.startsWith("172.")
+                    if (isApIface) {
+                        if (isLan192Or172 && bestApPrivate == null) bestApPrivate = host
+                        if (fallbackAp == null) fallbackAp = host
+                    } else if (isWlan) {
+                        if (isLan192Or172 && bestWlanPrivate == null) bestWlanPrivate = host
+                        if (fallbackWlanIp == null) fallbackWlanIp = host
+                    }
                 }
             }
         }
-        return fallbackWlanIp
+        return bestApPrivate ?: fallbackAp ?: bestWlanPrivate ?: fallbackWlanIp
+    }
+
+    private fun findWifiNetwork(): Network? {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return null
+        val active = cm.activeNetwork
+        if (active != null &&
+            cm.getNetworkCapabilities(active)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+        ) {
+            return active
+        }
+        for (net in cm.allNetworks) {
+            val caps = cm.getNetworkCapabilities(net)
+            if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true) {
+                return net
+            }
+        }
+        return null
     }
 
     fun openWifiSettings(activity: Activity?): Boolean {
@@ -609,8 +645,11 @@ class MultiDeviceSyncManager(
     @SuppressLint("MissingPermission")
     fun discoverPeersAndServices(): Boolean {
         probeHotspotGateway(getCandidateHotspotHostIps())
-        if (!hasSyncPermissions() || !ensureP2pInitialized()) {
+        if (!hasSyncPermissions()) {
             return discoveredPeers.isNotEmpty()
+        }
+        if (!ensureP2pInitialized()) {
+            return isWifiEnabled() || isHotspotActive() || discoveredPeers.isNotEmpty()
         }
         val mgr = wifiP2pManager ?: return false
         val ch = p2pChannel ?: return false
@@ -737,8 +776,10 @@ class MultiDeviceSyncManager(
 
     @SuppressLint("MissingPermission")
     fun startReceiverStandby(deviceName: String): Boolean {
-        if (!hasSyncPermissions() || !ensureP2pInitialized()) {
-            emitError("CONNECTION_FAILED", "Wi-Fi Direct permission or hardware unavailable")
+        val canUseLan = isWifiEnabled() || isHotspotActive()
+        val p2pReady = hasSyncPermissions() && ensureP2pInitialized()
+        if (!canUseLan && !p2pReady) {
+            emitError("CONNECTION_FAILED", "Wi-Fi or Wi-Fi Direct permission unavailable")
             return false
         }
         stopAllSessions(notifyRemote = false)
@@ -749,7 +790,7 @@ class MultiDeviceSyncManager(
         probeHotspotGateway(getCandidateHotspotHostIps())
         val mgr = wifiP2pManager
         val ch = p2pChannel
-        if (mgr != null && ch != null) {
+        if (p2pReady && mgr != null && ch != null) {
             // Clear any stale cached P2P group on Receiver before discovering/connecting
             mgr.removeGroup(ch, object : WifiP2pManager.ActionListener {
                 override fun onSuccess() {
@@ -784,10 +825,28 @@ class MultiDeviceSyncManager(
                 if (nativeAudioEngine.isPlaying()) {
                     nativeAudioEngine.setHostTapEnabled(true)
                 }
-                lastPlaybackStateJson?.let { snapshot ->
+                val snap = lastPlaybackStateJson ?: if (nativeAudioEngine.isPlaying()) {
+                    val hostNowUs = nowMicros()
+                    JSONObject().apply {
+                        put("type", "SYNC_SNAPSHOT")
+                        put("sessionId", sessionId)
+                        put("generation", trackGeneration.get())
+                        put("hostTimestampUs", hostNowUs)
+                        put("scheduledAtHostUs", hostNowUs + TARGET_JITTER_MS * 1000L)
+                        put("positionMs", nativeAudioEngine.getPositionMs())
+                        put("durationMs", nativeAudioEngine.getDurationMs())
+                        put("isPlaying", true)
+                        put("playbackSpeed", 1.0)
+                        put("trackTitle", "DesiBeats Live Audio")
+                    }
+                } else {
+                    null
+                }
+                snap?.let { snapshot ->
                     sendJson(pending.writer, JSONObject(snapshot.toString()).apply {
                         put("type", "SYNC_SNAPSHOT")
                         put("hostTimestampUs", nowMicros())
+                        put("scheduledAtHostUs", nowMicros() + TARGET_JITTER_MS * 1000L)
                     })
                 }
                 emitConnectedReceivers()
@@ -908,7 +967,7 @@ class MultiDeviceSyncManager(
     }
 
     fun broadcastHostPlaybackCommand(commandMap: Map<String, Any?>) {
-        if (role.get() != Role.HOST.ordinal || !hostRunning.get()) return
+        if (role.get() != Role.HOST.ordinal) return
         val cmdType = commandMap["type"] as? String ?: "SYNC_SNAPSHOT"
         if (cmdType == "NEXT" || cmdType == "PREVIOUS" || cmdType == "SEEK" || cmdType == "TRACK_INFO") {
             trackGeneration.incrementAndGet()
@@ -938,6 +997,7 @@ class MultiDeviceSyncManager(
             put("trackArtist", commandMap["trackArtist"] as? String ?: "")
         }
         lastPlaybackStateJson = payload
+        if (!hostRunning.get()) return
         val speed = ((commandMap["playbackSpeed"] as? Number)?.toFloat() ?: 1.0f).coerceIn(0.5f, 2.0f)
         nativeAudioEngine.setPlaybackSpeed(speed)
 
@@ -1284,23 +1344,48 @@ class MultiDeviceSyncManager(
         if (targetBytes.size != 4) return null
         val ifaces = runCatching { NetworkInterface.getNetworkInterfaces() }.getOrNull()
             ?: return null
+        var slash16Match: InetAddress? = null
+        var wlanFallback: InetAddress? = null
         while (ifaces.hasMoreElements()) {
             val ni = ifaces.nextElement()
             if (!ni.isUp || ni.isLoopback) continue
+            val isWlan = ni.name.lowercase().startsWith("wlan")
             val addrs = ni.inetAddresses
             while (addrs.hasMoreElements()) {
                 val addr = addrs.nextElement()
                 val b = addr.address
-                if (b.size == 4 &&
-                    b[0] == targetBytes[0] &&
-                    b[1] == targetBytes[1] &&
-                    b[2] == targetBytes[2]
-                ) {
-                    return addr
+                if (b.size == 4 && !addr.isLoopbackAddress) {
+                    if (b[0] == targetBytes[0] &&
+                        b[1] == targetBytes[1] &&
+                        b[2] == targetBytes[2]
+                    ) {
+                        return addr
+                    }
+                    if (b[0] == targetBytes[0] && b[1] == targetBytes[1] && slash16Match == null) {
+                        slash16Match = addr
+                    }
+                    if (isWlan && wlanFallback == null) {
+                        wlanFallback = addr
+                    }
                 }
             }
         }
-        return null
+        return slash16Match ?: wlanFallback
+    }
+
+    private fun openBoundTcpSocket(targetHost: InetAddress, timeoutMs: Int): Socket {
+        val wifiNet = findWifiNetwork()
+        val localBindIp = findLocalAddressInSameSubnet(targetHost)
+        val sock = Socket()
+        if (wifiNet != null) {
+            runCatching { wifiNet.bindSocket(sock) }
+        }
+        if (localBindIp != null && wifiNet == null) {
+            runCatching { sock.bind(InetSocketAddress(localBindIp, 0)) }
+        }
+        sock.connect(InetSocketAddress(targetHost, CONTROL_PORT), timeoutMs)
+        sock.tcpNoDelay = true
+        return sock
     }
 
     private fun connectReceiverTcp(
@@ -1314,19 +1399,24 @@ class MultiDeviceSyncManager(
         receiverControlThread = Thread({
             var intentionalStop = false
             try {
-                // Force binding to P2P/same-subnet interface IP so cellular data never intercepts 192.168.49.1
-                var localBindIp: InetAddress? = null
-                for (wait in 0 until 6) {
-                    localBindIp = findLocalAddressInSameSubnet(hostAddr)
-                    if (localBindIp != null || !receiverRunning.get()) break
-                    Thread.sleep(300)
+                // Force binding via TRANSPORT_WIFI network so Cellular Data never intercepts Hotspot/LAN sockets
+                var activeTarget = hostAddr
+                var sock = runCatching { openBoundTcpSocket(activeTarget, 3500) }.getOrNull()
+                if (sock == null) {
+                    for (cand in getCandidateHotspotHostIps()) {
+                        if (cand.hostAddress == activeTarget.hostAddress) continue
+                        val altSock = runCatching { openBoundTcpSocket(cand, 1800) }.getOrNull()
+                        if (altSock != null) {
+                            sock = altSock
+                            activeTarget = cand
+                            connectedHostAddress = cand
+                            break
+                        }
+                    }
                 }
-                val sock = Socket()
-                if (localBindIp != null) {
-                    sock.bind(InetSocketAddress(localBindIp, 0))
+                if (sock == null) {
+                    sock = openBoundTcpSocket(hostAddr, 3500)
                 }
-                sock.connect(InetSocketAddress(hostAddr, CONTROL_PORT), 4000)
-                sock.tcpNoDelay = true
                 receiverTcpSocket = sock
                 val writer = BufferedWriter(OutputStreamWriter(sock.getOutputStream()))
                 val reader = BufferedReader(InputStreamReader(sock.getInputStream()))
@@ -1466,10 +1556,12 @@ class MultiDeviceSyncManager(
         if (playing) {
             if (!prevPlaying) {
                 scheduledStartHostUs.set(scheduledUs)
+                nativeAudioEngine.enterReceiverMode(true)
+            } else {
+                nativeAudioEngine.setReceiverPlaying(true)
             }
-            nativeAudioEngine.enterReceiverMode(true)
         } else {
-            nativeAudioEngine.pause()
+            nativeAudioEngine.setReceiverPlaying(false)
         }
 
         emitEvent("receiver_sync_state", mapOf(
@@ -1521,6 +1613,9 @@ class MultiDeviceSyncManager(
                 val sock = DatagramSocket(null).apply {
                     reuseAddress = true
                     bind(InetSocketAddress(RECEIVER_UDP_PORT))
+                }
+                findWifiNetwork()?.let { net ->
+                    runCatching { net.bindSocket(sock) }
                 }
                 receiverUdpSocket = sock
                 val buf = ByteArray(2048)
@@ -1791,11 +1886,15 @@ class MultiDeviceSyncManager(
     private fun probeHotspotGateway(addrs: List<InetAddress>) {
         if (addrs.isEmpty() || role.get() != Role.RECEIVER.ordinal) return
         Thread({
+            val wifiNet = findWifiNetwork()
             for (addr in addrs) {
                 if (role.get() != Role.RECEIVER.ordinal) break
                 val ip = addr.hostAddress ?: continue
                 runCatching {
                     val sock = Socket()
+                    if (wifiNet != null) {
+                        runCatching { wifiNet.bindSocket(sock) }
+                    }
                     sock.connect(InetSocketAddress(addr, CONTROL_PORT), 1200)
                     sock.soTimeout = 1200
                     val writer = BufferedWriter(OutputStreamWriter(sock.getOutputStream()))

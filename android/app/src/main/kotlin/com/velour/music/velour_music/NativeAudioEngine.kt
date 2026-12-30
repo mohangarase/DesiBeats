@@ -327,12 +327,24 @@ class NativeAudioEngine(
 
     fun enterReceiverMode(autoPlay: Boolean): Boolean {
         if (nativeHandle == 0L) return false
-        if (autoPlay && !requestAudioFocus()) return false
+        if (autoPlay) {
+            requestAudioFocus()
+        }
         stopTicker()
         completionNotified = false
         pausedByTransientFocus = false
         nativeEnterReceiverMode(nativeHandle, autoPlay)
         return true
+    }
+
+    fun setReceiverPlaying(playing: Boolean) {
+        if (nativeHandle == 0L) return
+        if (playing) {
+            requestAudioFocus()
+            nativePlay(nativeHandle)
+        } else {
+            nativePause(nativeHandle)
+        }
     }
 
     fun resetReceiverBuffer(positionMs: Long) {

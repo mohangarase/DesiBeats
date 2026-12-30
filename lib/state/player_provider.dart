@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math';
 
 import 'package:audio_session/audio_session.dart';
@@ -6,13 +7,32 @@ import 'package:flutter/foundation.dart';
 import 'package:just_audio/just_audio.dart';
 
 import '../data/services/background_playback_bridge.dart';
+import '../data/services/local_storage_service.dart';
 import '../data/services/native_dsp_player_service.dart';
+import '../domain/entities/audio_sync_models.dart';
 import '../domain/entities/song.dart';
 
 enum PlayerRepeatMode {
   off,
   all,
   one,
+}
+
+abstract class SyncPlaybackObserver {
+  bool get isReceiverPlaybackLocked;
+
+  void onHostPlaybackEvent({
+    required SyncPlaybackCommandType type,
+    required Song? song,
+    required int positionMs,
+    required int durationMs,
+    required bool isPlaying,
+    required double playbackSpeed,
+  });
+
+  /// Returns an overriding next [Song] from Collaborative Party Queue when
+  /// the Host's current song finishes, or null to fall back to local queue.
+  Song? consumeNextPartyQueueSong();
 }
 
 /// Global local-audio player routing supported local files through the
@@ -23,13 +43,18 @@ class PlayerProvider extends ChangeNotifier {
   PlayerProvider({
     this._onTrackStarted,
     NativeDspPlayerService? nativePlayerService,
-  }) : _nativeService = nativePlayerService {
+    LocalStorageService? storage,
+  })  : _nativeService = nativePlayerService,
+        _storageService = storage {
     _initBackgroundBridge();
     _initAudioBackends();
   }
 
+  static const String _kLastPlaybackKey = 'desibeats_last_playback_state_v1';
+
   final void Function(String songId)? _onTrackStarted;
   final NativeDspPlayerService? _nativeService;
+  final LocalStorageService? _storageService;
   final Random _random = Random();
 
   BackgroundPlaybackBridge? _backgroundBridge;
@@ -50,14 +75,34 @@ class PlayerProvider extends ChangeNotifier {
   bool _shuffleEnabled = false;
   PlayerRepeatMode _repeatMode = PlayerRepeatMode.off;
   bool _autoplayEnabled = true;
+  bool _gaplessEnabled = true;
+  int _crossfadeDurationSeconds = 0;
+  bool _autoResumeEnabled = true;
+  bool _autoResumeAttempted = false;
+
+  // Smart Sleep Timer state
+  Timer? _sleepTimer;
+  bool _sleepTimerActive = false;
+  Duration? _sleepTimerRemaining;
+  bool _sleepWaitForTrackEnd = false;
+  bool _sleepFadeOutEnabled = true;
+  double _sleepFadeGain = 1.0;
+
+  // Pre-transition tracking for Gapless & Crossfade
+  bool _gaplessPreloadedForCurrent = false;
+  bool _crossfadeTriggeredForCurrent = false;
+  int? _pendingGaplessNextIdx;
+  int _lastPersistedPositionMs = -10000;
 
   bool _isPlaying = false;
   bool _isBuffering = false;
   Duration _position = Duration.zero;
   Duration _duration = Duration.zero;
+  double _playbackSpeed = 1.0;
   String? _errorMessage;
   bool _handlingTrackEnd = false;
   String? _activeSourceLabel;
+  SyncPlaybackObserver? _syncObserver;
 
   List<Song> get queue => List.unmodifiable(_queue);
   int get currentIndex => _currentIndex;
@@ -71,6 +116,41 @@ class PlayerProvider extends ChangeNotifier {
   bool get isPlaying => _isPlaying;
   bool get isBuffering => _isBuffering;
   Duration get position => _position;
+  double get playbackSpeed => _playbackSpeed;
+  bool get isSyncPlaybackLocked => _syncObserver?.isReceiverPlaybackLocked ?? false;
+
+  void attachSyncObserver(SyncPlaybackObserver? observer) {
+    _syncObserver = observer;
+  }
+
+  void _emitHostSyncEvent(SyncPlaybackCommandType type) {
+    if (isSyncPlaybackLocked) return;
+    _syncObserver?.onHostPlaybackEvent(
+      type: type,
+      song: currentSong,
+      positionMs: _position.inMilliseconds,
+      durationMs: duration.inMilliseconds,
+      isPlaying: _isPlaying,
+      playbackSpeed: _playbackSpeed,
+    );
+  }
+
+  /// Stops local player streams when joining as a Multi-Device Sync Receiver
+  /// so no duplicate audio plays alongside incoming Host UDP audio.
+  Future<void> stopLocalPlaybackForSyncReceiver() async {
+    _fallbackTimer?.cancel();
+    _isPlaying = false;
+    _isBuffering = false;
+    _usingNativeDspForCurrentTrack = false;
+    final player = _audioPlayer;
+    if (player != null && !_useFallbackClock) {
+      try {
+        await player.stop();
+      } catch (_) {}
+    }
+    await _backgroundBridge?.stop();
+    notifyListeners();
+  }
   Duration get duration {
     final trackDuration = currentSong?.duration ?? Duration.zero;
     return _duration > Duration.zero ? _duration : trackDuration;
@@ -109,6 +189,153 @@ class PlayerProvider extends ChangeNotifier {
     _autoplayEnabled = enabled;
   }
 
+  bool get gaplessEnabled => _gaplessEnabled;
+  int get crossfadeDurationSeconds => _crossfadeDurationSeconds;
+  bool get autoResumeEnabled => _autoResumeEnabled;
+
+  // Smart Sleep Timer getters
+  bool get hasActiveSleepTimer => _sleepTimerActive;
+  Duration? get sleepTimerRemaining => _sleepTimerRemaining;
+  bool get sleepTimerEndOfSong => _sleepWaitForTrackEnd;
+  double get sleepTimerFadeGain => _sleepFadeGain;
+
+  void setGaplessEnabled(bool enabled) {
+    if (_gaplessEnabled == enabled) return;
+    _gaplessEnabled = enabled;
+    unawaited(_nativeService?.setGaplessEnabled(enabled));
+    if (!enabled) {
+      _gaplessPreloadedForCurrent = false;
+      _pendingGaplessNextIdx = null;
+      unawaited(_nativeService?.preloadNext(''));
+    }
+    notifyListeners();
+  }
+
+  void setCrossfadeDurationSeconds(int seconds) {
+    final clamped = seconds.clamp(0, 12);
+    if (_crossfadeDurationSeconds == clamped) return;
+    _crossfadeDurationSeconds = clamped;
+    notifyListeners();
+  }
+
+  void setAutoResumeEnabled(bool enabled) {
+    _autoResumeEnabled = enabled;
+  }
+
+  /// Starts a Smart Sleep Timer with either a timed countdown (and optional
+  /// smooth fade-out or "wait until current track ends"), or pure End-of-Song mode.
+  void startSleepTimer({
+    Duration? duration,
+    bool finishCurrentSong = false,
+    bool fadeOut = true,
+  }) {
+    _sleepTimer?.cancel();
+    _sleepTimerActive = true;
+    _sleepWaitForTrackEnd = finishCurrentSong;
+    _sleepFadeOutEnabled = fadeOut;
+    _sleepTimerRemaining = duration;
+    _applySleepFadeGain(1.0);
+
+    if (duration == null) {
+      // Pure "Pause at End of Current Song" smart mode
+      _sleepWaitForTrackEnd = true;
+      notifyListeners();
+      return;
+    }
+
+    if (duration <= Duration.zero) {
+      unawaited(_completeSleepTimerAction());
+      return;
+    }
+
+    _sleepTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!_sleepTimerActive) return;
+      final rem = _sleepTimerRemaining;
+      if (rem == null) return;
+      final nextRem = rem - const Duration(seconds: 1);
+      if (nextRem <= Duration.zero) {
+        _sleepTimer?.cancel();
+        _sleepTimerRemaining = Duration.zero;
+        if (_sleepWaitForTrackEnd && _isPlaying && hasTrack) {
+          // Wait gracefully for current song to finish before pausing
+          _applySleepFadeGain(1.0);
+          notifyListeners();
+        } else {
+          unawaited(_completeSleepTimerAction());
+        }
+        return;
+      }
+
+      _sleepTimerRemaining = nextRem;
+      if (_sleepFadeOutEnabled &&
+          !_sleepWaitForTrackEnd &&
+          nextRem.inSeconds <= 8 &&
+          _isPlaying) {
+        final targetGain = (nextRem.inSeconds / 8.0).clamp(0.06, 1.0);
+        _applySleepFadeGain(targetGain);
+      }
+      notifyListeners();
+    });
+    notifyListeners();
+  }
+
+  void extendSleepTimer(Duration extra) {
+    if (!_sleepTimerActive) {
+      startSleepTimer(duration: extra);
+      return;
+    }
+    final cur = _sleepTimerRemaining ?? Duration.zero;
+    _sleepTimerRemaining = cur + extra;
+    _applySleepFadeGain(1.0);
+    if (_sleepTimer == null || !(_sleepTimer!.isActive)) {
+      startSleepTimer(
+        duration: _sleepTimerRemaining,
+        finishCurrentSong: _sleepWaitForTrackEnd,
+        fadeOut: _sleepFadeOutEnabled,
+      );
+      return;
+    }
+    notifyListeners();
+  }
+
+  void cancelSleepTimer() {
+    _sleepTimer?.cancel();
+    _sleepTimer = null;
+    _sleepTimerActive = false;
+    _sleepTimerRemaining = null;
+    _sleepWaitForTrackEnd = false;
+    _applySleepFadeGain(1.0);
+    notifyListeners();
+  }
+
+  Future<void> _completeSleepTimerAction() async {
+    _sleepTimer?.cancel();
+    _sleepTimer = null;
+    _sleepTimerActive = false;
+    _sleepTimerRemaining = null;
+    _sleepWaitForTrackEnd = false;
+    if (_isPlaying) {
+      await togglePlayPause();
+    }
+    _applySleepFadeGain(1.0);
+    await _savePlaybackSnapshot(force: true);
+    notifyListeners();
+  }
+
+  void _applySleepFadeGain(double gain) {
+    final safe = gain.clamp(0.0, 1.0).toDouble();
+    _sleepFadeGain = safe;
+    unawaited(_nativeService?.setSleepFadeGain(safe));
+    final player = _audioPlayer;
+    if (player != null && !_useFallbackClock) {
+      try {
+        unawaited(player.setVolume(safe));
+      } catch (_) {}
+    }
+  }
+
+  final ValueNotifier<int> openNowPlayingSignal = ValueNotifier<int>(0);
+
   void _initBackgroundBridge() {
     _backgroundBridge = BackgroundPlaybackBridge(
       onPlay: () {
@@ -119,7 +346,21 @@ class PlayerProvider extends ChangeNotifier {
       },
       onNext: () => next(),
       onPrevious: () => previous(),
+      onSeekTo: (pos) => seekTo(pos),
+      onForward10: () => seekRelative(const Duration(seconds: 10)),
+      onRewind10: () => seekRelative(const Duration(seconds: -10)),
+      onOpenNowPlaying: () {
+        if (hasTrack) {
+          openNowPlayingSignal.value += 1;
+        }
+      },
     );
+  }
+
+  /// Dispatches a notification/MediaSession command (useful for unit testing & bridges).
+  @visibleForTesting
+  void handleBackgroundCommand(String command) {
+    _backgroundBridge?.handleCommand(command);
   }
 
   Future<void> _initAudioBackends() async {
@@ -171,6 +412,8 @@ class PlayerProvider extends ChangeNotifier {
         if ((pos - _position).abs() >= const Duration(milliseconds: 250)) {
           _position = pos;
           notifyListeners();
+          _checkPreTransitionTriggers();
+          _maybePersistPlaybackPosition();
         }
       });
 
@@ -210,11 +453,13 @@ class PlayerProvider extends ChangeNotifier {
             changed = true;
           }
         }
+        bool durUpdated = false;
         if (durMs != null && durMs > 0) {
           final nextDur = Duration(milliseconds: durMs);
           if (nextDur != _duration) {
             _duration = nextDur;
             changed = true;
+            durUpdated = true;
           }
         }
         if (playing != null && playing != _isPlaying) {
@@ -222,12 +467,248 @@ class PlayerProvider extends ChangeNotifier {
           _isBuffering = false;
           changed = true;
           _syncBackgroundNotification();
+        } else if (durUpdated) {
+          _syncBackgroundNotification();
         }
-        if (changed) notifyListeners();
+        if (changed) {
+          notifyListeners();
+          _checkPreTransitionTriggers();
+          _maybePersistPlaybackPosition();
+        }
+      case 'gapless_advanced':
+        _handleNativeGaplessAdvanced(
+          posMs: (evt.data['positionMs'] as num?)?.toInt() ?? 0,
+          durMs: (evt.data['durationMs'] as num?)?.toInt() ?? 0,
+        );
       case 'completed':
         if (!_handlingTrackEnd) {
           _handleTrackEnded();
         }
+    }
+  }
+
+  void _handleNativeGaplessAdvanced({
+    required int posMs,
+    required int durMs,
+  }) {
+    final nextIdx = _pendingGaplessNextIdx;
+    _pendingGaplessNextIdx = null;
+    _gaplessPreloadedForCurrent = false;
+    _crossfadeTriggeredForCurrent = false;
+    if (nextIdx == null || nextIdx < 0 || nextIdx >= _queue.length) return;
+    _currentIndex = nextIdx;
+    _position = Duration(milliseconds: max(0, posMs));
+    if (durMs > 0) {
+      _duration = Duration(milliseconds: durMs);
+    } else if (_queue[nextIdx].duration > Duration.zero) {
+      _duration = _queue[nextIdx].duration;
+    }
+    _isPlaying = true;
+    final song = currentSong;
+    if (song != null) {
+      _onTrackStarted?.call(song.id);
+    }
+    notifyListeners();
+    _syncBackgroundNotification();
+    _emitHostSyncEvent(SyncPlaybackCommandType.next);
+    unawaited(_savePlaybackSnapshot(force: true));
+  }
+
+  void _checkPreTransitionTriggers() {
+    if (!_isPlaying || !hasTrack || isSyncPlaybackLocked) return;
+    if (_handlingTrackEnd || _repeatMode == PlayerRepeatMode.one) return;
+    if (!_autoplayEnabled && _repeatMode == PlayerRepeatMode.off) return;
+
+    final totalMs = duration.inMilliseconds;
+    if (totalMs <= 2000) return;
+    final remainingMs = totalMs - _position.inMilliseconds;
+
+    // 1. Crossfade transition trigger
+    if (_crossfadeDurationSeconds > 0 && !_crossfadeTriggeredForCurrent) {
+      final thresholdMs = _crossfadeDurationSeconds * 1000;
+      if (remainingMs > 150 && remainingMs <= thresholdMs) {
+        final nextIdx = _resolveNextIndex(ignoreRepeatOne: false);
+        if (nextIdx != null && nextIdx != _currentIndex) {
+          _crossfadeTriggeredForCurrent = true;
+          unawaited(_triggerCrossfadeToIndex(nextIdx));
+        }
+      }
+      return;
+    }
+
+    // 2. Gapless next-track preloading cleanly before EOF
+    if (_gaplessEnabled &&
+        _crossfadeDurationSeconds == 0 &&
+        !_gaplessPreloadedForCurrent &&
+        _usingNativeDspForCurrentTrack &&
+        remainingMs > 200 &&
+        remainingMs <= 8000) {
+      final nextIdx = _resolveNextIndex(ignoreRepeatOne: false);
+      if (nextIdx != null && nextIdx < _queue.length) {
+        final uri = _queue[nextIdx].playbackUri;
+        if (uri.isNotEmpty) {
+          _gaplessPreloadedForCurrent = true;
+          _pendingGaplessNextIdx = nextIdx;
+          unawaited(_nativeService?.preloadNext(uri));
+        }
+      }
+    }
+  }
+
+  Future<void> _triggerCrossfadeToIndex(int nextIdx) async {
+    if (nextIdx < 0 || nextIdx >= _queue.length) return;
+    _currentIndex = nextIdx;
+    _gaplessPreloadedForCurrent = false;
+    _pendingGaplessNextIdx = null;
+    final nextSong = _queue[nextIdx];
+    final uri = nextSong.playbackUri;
+
+    if (_usingNativeDspForCurrentTrack &&
+        _nativeService != null &&
+        uri.isNotEmpty &&
+        !uri.contains('youtube.com')) {
+      final ok = await _nativeService.crossfadeTo(
+        uri,
+        crossfadeMs: _crossfadeDurationSeconds * 1000,
+      );
+      if (ok) {
+        _position = Duration.zero;
+        _duration = nextSong.duration > Duration.zero
+            ? nextSong.duration
+            : const Duration(minutes: 3);
+        _onTrackStarted?.call(nextSong.id);
+        notifyListeners();
+        _syncBackgroundNotification();
+        _emitHostSyncEvent(SyncPlaybackCommandType.next);
+        await _savePlaybackSnapshot(force: true);
+        return;
+      }
+    }
+
+    await _loadAndPlayCurrent(hostSyncType: SyncPlaybackCommandType.next);
+  }
+
+  Future<void> _maybePersistPlaybackPosition() async {
+    if ((_position.inMilliseconds - _lastPersistedPositionMs).abs() >= 3000) {
+      await _savePlaybackSnapshot();
+    }
+  }
+
+  Future<void> _savePlaybackSnapshot({bool force = false}) async {
+    final storage = _storageService;
+    final song = currentSong;
+    if (storage == null || song == null) return;
+    if (!force &&
+        (_position.inMilliseconds - _lastPersistedPositionMs).abs() < 2500) {
+      return;
+    }
+    _lastPersistedPositionMs = _position.inMilliseconds;
+    final payload = jsonEncode({
+      'songId': song.id,
+      'queueIds': _queue.map((s) => s.id).take(250).toList(),
+      'sourceLabel': _activeSourceLabel ?? song.folderName,
+      'positionMs': _position.inMilliseconds,
+      'shuffleEnabled': _shuffleEnabled,
+      'repeatMode': _repeatMode.index,
+      'playbackSpeed': _playbackSpeed,
+      'savedAtEpochMs': DateTime.now().millisecondsSinceEpoch,
+    });
+    await storage.setString(_kLastPlaybackKey, payload);
+  }
+
+  /// Auto Resume: restores the previously active track, queue, and exact
+  /// playback position from persistent storage without interrupting active playback.
+  Future<bool> restoreLastPlaybackSession(List<Song> librarySongs) async {
+    if (_autoResumeAttempted ||
+        !_autoResumeEnabled ||
+        hasTrack ||
+        isSyncPlaybackLocked ||
+        librarySongs.isEmpty) {
+      return false;
+    }
+    _autoResumeAttempted = true;
+    final storage = _storageService;
+    if (storage == null) return false;
+    final raw = storage.getString(_kLastPlaybackKey);
+    if (raw == null || raw.isEmpty) return false;
+
+    try {
+      final map = jsonDecode(raw) as Map<String, dynamic>;
+      final savedSongId = map['songId'] as String?;
+      if (savedSongId == null || savedSongId.isEmpty) return false;
+
+      final byId = {for (final s in librarySongs) s.id: s};
+      final targetSong = byId[savedSongId];
+      if (targetSong == null) return false;
+
+      final queueIds = ((map['queueIds'] as List?) ?? const [])
+          .map((e) => e.toString())
+          .toList();
+      final restoredQueue = <Song>[
+        for (final id in queueIds)
+          if (byId.containsKey(id)) byId[id]!,
+      ];
+      if (restoredQueue.isEmpty || !restoredQueue.any((s) => s.id == savedSongId)) {
+        restoredQueue.insert(0, targetSong);
+      }
+
+      final targetIdx = restoredQueue.indexWhere((s) => s.id == savedSongId);
+      final posMs = (map['positionMs'] as num?)?.toInt() ?? 0;
+      final restoredPos = Duration(milliseconds: max(0, posMs));
+
+      _queue = restoredQueue;
+      _currentIndex = targetIdx >= 0 ? targetIdx : 0;
+      _activeSourceLabel =
+          (map['sourceLabel'] as String?) ?? targetSong.folderName;
+      _shuffleEnabled = map['shuffleEnabled'] as bool? ?? false;
+      final repIdx = (map['repeatMode'] as num?)?.toInt() ?? 0;
+      _repeatMode = PlayerRepeatMode.values[
+          repIdx.clamp(0, PlayerRepeatMode.values.length - 1)];
+      _playbackSpeed =
+          ((map['playbackSpeed'] as num?)?.toDouble() ?? 1.0).clamp(0.5, 2.0);
+      _rebuildShuffledOrder(anchorIndex: _currentIndex);
+
+      _duration = targetSong.duration > Duration.zero
+          ? targetSong.duration
+          : const Duration(minutes: 3);
+      final clampedPos = restoredPos > _duration ? Duration.zero : restoredPos;
+      _position = clampedPos;
+      _isPlaying = false;
+      _isBuffering = false;
+
+      final uriString = targetSong.playbackUri;
+      if (_nativeBackendReady &&
+          _nativeService != null &&
+          uriString.isNotEmpty &&
+          !uriString.contains('youtube.com')) {
+        final opened = await _nativeService.openAndPlay(
+          uriString,
+          autoPlay: false,
+        );
+        if (opened) {
+          _usingNativeDspForCurrentTrack = true;
+          await _nativeService.setPlaybackSpeed(_playbackSpeed);
+          if (clampedPos > Duration.zero) {
+            await _nativeService.seekTo(clampedPos);
+          }
+        }
+      } else if (_audioPlayer != null &&
+          !_useFallbackClock &&
+          uriString.isNotEmpty) {
+        try {
+          await _audioPlayer!.setAudioSource(AudioSource.uri(Uri.parse(uriString)));
+          await _audioPlayer!.setSpeed(_playbackSpeed);
+          if (clampedPos > Duration.zero) {
+            await _audioPlayer!.seek(clampedPos);
+          }
+        } catch (_) {}
+      }
+
+      notifyListeners();
+      _syncBackgroundNotification();
+      return true;
+    } catch (_) {
+      return false;
     }
   }
 
@@ -252,6 +733,7 @@ class PlayerProvider extends ChangeNotifier {
     bool shuffle = false,
     String? sourceLabel,
   }) async {
+    if (isSyncPlaybackLocked) return;
     final targetQueue = (queue != null && queue.isNotEmpty)
         ? List<Song>.from(queue)
         : [song];
@@ -276,7 +758,7 @@ class PlayerProvider extends ChangeNotifier {
     bool shuffle = false,
     String? sourceLabel,
   }) async {
-    if (songs.isEmpty) return;
+    if (isSyncPlaybackLocked || songs.isEmpty) return;
     _queue = List<Song>.from(songs);
     _shuffleEnabled = shuffle;
     final safeIndex = shuffle
@@ -288,12 +770,17 @@ class PlayerProvider extends ChangeNotifier {
     await _loadAndPlayCurrent();
   }
 
-  Future<void> _loadAndPlayCurrent() async {
+  Future<void> _loadAndPlayCurrent({
+    SyncPlaybackCommandType hostSyncType = SyncPlaybackCommandType.trackInfo,
+  }) async {
     final song = currentSong;
     if (song == null) return;
 
     _errorMessage = null;
     _position = Duration.zero;
+    _gaplessPreloadedForCurrent = false;
+    _crossfadeTriggeredForCurrent = false;
+    _pendingGaplessNextIdx = null;
     _duration = song.duration > Duration.zero
         ? song.duration
         : const Duration(minutes: 3);
@@ -301,6 +788,8 @@ class PlayerProvider extends ChangeNotifier {
     _isPlaying = true;
     notifyListeners();
     _syncBackgroundNotification();
+    _emitHostSyncEvent(hostSyncType);
+    unawaited(_savePlaybackSnapshot(force: true));
 
     _onTrackStarted?.call(song.id);
 
@@ -321,6 +810,9 @@ class PlayerProvider extends ChangeNotifier {
       await _audioPlayer?.stop();
       final started = await _nativeService.openAndPlay(uriString, autoPlay: true);
       if (started) {
+        if (_playbackSpeed != 1.0) {
+          await _nativeService.setPlaybackSpeed(_playbackSpeed);
+        }
         _usingNativeDspForCurrentTrack = true;
         _isBuffering = false;
         _dspRoutingStatus = 'DesiBeats C++17 DSP Engine (Active)';
@@ -339,6 +831,9 @@ class PlayerProvider extends ChangeNotifier {
     if (player != null && !_useFallbackClock) {
       try {
         await player.setAudioSource(AudioSource.uri(Uri.parse(uriString)));
+        if (_playbackSpeed != 1.0) {
+          await player.setSpeed(_playbackSpeed);
+        }
         await player.play();
       } catch (e) {
         debugPrint('[NocturnePlayer] playback error: $e');
@@ -362,17 +857,20 @@ class PlayerProvider extends ChangeNotifier {
   }
 
   Future<void> togglePlayPause() async {
-    if (!hasTrack) return;
+    if (isSyncPlaybackLocked || !hasTrack) return;
     if (_usingNativeDspForCurrentTrack && _nativeService != null) {
       if (_isPlaying) {
         await _nativeService.pause();
         _isPlaying = false;
+        _emitHostSyncEvent(SyncPlaybackCommandType.pause);
       } else {
         await _nativeService.play();
         _isPlaying = true;
+        _emitHostSyncEvent(SyncPlaybackCommandType.resume);
       }
       notifyListeners();
       _syncBackgroundNotification();
+      unawaited(_savePlaybackSnapshot(force: true));
       return;
     }
 
@@ -380,8 +878,10 @@ class PlayerProvider extends ChangeNotifier {
     if (player != null && !_useFallbackClock) {
       if (_isPlaying) {
         await player.pause();
+        _emitHostSyncEvent(SyncPlaybackCommandType.pause);
       } else {
         await player.play();
+        _emitHostSyncEvent(SyncPlaybackCommandType.resume);
       }
       return;
     }
@@ -389,21 +889,45 @@ class PlayerProvider extends ChangeNotifier {
     _isPlaying = !_isPlaying;
     if (_isPlaying) {
       _startFallbackTicker();
+      _emitHostSyncEvent(SyncPlaybackCommandType.resume);
     } else {
       _fallbackTimer?.cancel();
+      _emitHostSyncEvent(SyncPlaybackCommandType.pause);
     }
     notifyListeners();
     _syncBackgroundNotification();
   }
 
+  Future<void> setPlaybackSpeed(double speed) async {
+    if (isSyncPlaybackLocked) return;
+    final clamped = speed.clamp(0.5, 2.0).toDouble();
+    _playbackSpeed = clamped;
+    notifyListeners();
+    _emitHostSyncEvent(SyncPlaybackCommandType.setSpeed);
+
+    if (_usingNativeDspForCurrentTrack && _nativeService != null) {
+      await _nativeService.setPlaybackSpeed(clamped);
+      return;
+    }
+
+    final player = _audioPlayer;
+    if (player != null && !_useFallbackClock) {
+      try {
+        await player.setSpeed(clamped);
+      } catch (_) {}
+    }
+  }
+
   Future<void> seekTo(Duration target) async {
-    if (!hasTrack) return;
+    if (isSyncPlaybackLocked || !hasTrack) return;
     final maxMs = duration.inMilliseconds > 0 ? duration.inMilliseconds : 0;
     final clampedMs = target.inMilliseconds.clamp(0, maxMs);
     final clamped = Duration(milliseconds: clampedMs);
     _position = clamped;
     notifyListeners();
     _syncBackgroundNotification();
+    _emitHostSyncEvent(SyncPlaybackCommandType.seek);
+    unawaited(_savePlaybackSnapshot(force: true));
 
     if (_usingNativeDspForCurrentTrack && _nativeService != null) {
       await _nativeService.seekTo(clamped);
@@ -416,19 +940,31 @@ class PlayerProvider extends ChangeNotifier {
     }
   }
 
+  /// Seeks forward or backward relative to current position (e.g. +10s / -10s).
+  Future<void> seekRelative(Duration delta) async {
+    await seekTo(_position + delta);
+  }
+
   Future<void> next() async {
-    if (_queue.isEmpty) return;
+    if (isSyncPlaybackLocked || _queue.isEmpty) return;
     final nextIdx = _resolveNextIndex(ignoreRepeatOne: true);
     if (nextIdx == null) {
       await _stopAtEnd();
       return;
     }
+    if (_crossfadeDurationSeconds > 0 &&
+        _isPlaying &&
+        _usingNativeDspForCurrentTrack) {
+      _crossfadeTriggeredForCurrent = true;
+      await _triggerCrossfadeToIndex(nextIdx);
+      return;
+    }
     _currentIndex = nextIdx;
-    await _loadAndPlayCurrent();
+    await _loadAndPlayCurrent(hostSyncType: SyncPlaybackCommandType.next);
   }
 
   Future<void> previous() async {
-    if (_queue.isEmpty) return;
+    if (isSyncPlaybackLocked || _queue.isEmpty) return;
     if (_position.inSeconds > 3) {
       await seekTo(Duration.zero);
       return;
@@ -439,7 +975,7 @@ class PlayerProvider extends ChangeNotifier {
       return;
     }
     _currentIndex = prevIdx;
-    await _loadAndPlayCurrent();
+    await _loadAndPlayCurrent(hostSyncType: SyncPlaybackCommandType.previous);
   }
 
   void toggleShuffle() {
@@ -629,6 +1165,22 @@ class PlayerProvider extends ChangeNotifier {
   Future<void> _handleTrackEnded() async {
     _handlingTrackEnd = true;
     try {
+      // Smart Sleep Timer "Finish Current Song" pauses cleanly right at song end
+      if (_sleepTimerActive &&
+          _sleepWaitForTrackEnd &&
+          (_sleepTimerRemaining == null ||
+              _sleepTimerRemaining! <= Duration.zero)) {
+        _sleepTimer?.cancel();
+        _sleepTimer = null;
+        _sleepTimerActive = false;
+        _sleepTimerRemaining = null;
+        _sleepWaitForTrackEnd = false;
+        _applySleepFadeGain(1.0);
+        await _stopAtEnd();
+        await _savePlaybackSnapshot(force: true);
+        return;
+      }
+
       if (_repeatMode == PlayerRepeatMode.one) {
         await seekTo(Duration.zero);
         if (_usingNativeDspForCurrentTrack && _nativeService != null) {
@@ -651,6 +1203,18 @@ class PlayerProvider extends ChangeNotifier {
 
       if (!_autoplayEnabled && _repeatMode == PlayerRepeatMode.off) {
         await _stopAtEnd();
+        return;
+      }
+
+      final collaborativeNext = !isSyncPlaybackLocked
+          ? _syncObserver?.consumeNextPartyQueueSong()
+          : null;
+      if (collaborativeNext != null) {
+        await playSong(
+          collaborativeNext,
+          queue: _queue,
+          sourceLabel: 'Nearby Party Queue',
+        );
         return;
       }
 
@@ -685,18 +1249,23 @@ class PlayerProvider extends ChangeNotifier {
       } else {
         _position = nextPos;
         notifyListeners();
+        _checkPreTransitionTriggers();
+        _maybePersistPlaybackPosition();
       }
     });
   }
 
   @override
   void dispose() {
+    _sleepTimer?.cancel();
     _fallbackTimer?.cancel();
+    unawaited(_savePlaybackSnapshot(force: true));
     _nativeEventSub?.cancel();
     _playerStateSub?.cancel();
     _positionSub?.cancel();
     _durationSub?.cancel();
     _backgroundBridge?.dispose();
+    openNowPlayingSignal.dispose();
     _audioPlayer?.dispose();
     super.dispose();
   }

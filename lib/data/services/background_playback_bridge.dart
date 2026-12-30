@@ -2,13 +2,17 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 /// Bridges Flutter [PlayerProvider] with Android's [MusicForegroundService]
-/// for lock-screen media controls, WakeLock, and background autoplay.
+/// for lock-screen & notification media controls, seeking, and background autoplay.
 class BackgroundPlaybackBridge {
   BackgroundPlaybackBridge({
     this._onPlay,
     this._onPause,
     this._onNext,
     this._onPrevious,
+    this._onSeekTo,
+    this._onForward10,
+    this._onRewind10,
+    this._onOpenNowPlaying,
   }) {
     _registerHandler();
   }
@@ -21,6 +25,10 @@ class BackgroundPlaybackBridge {
   final VoidCallback? _onPause;
   final VoidCallback? _onNext;
   final VoidCallback? _onPrevious;
+  final ValueChanged<Duration>? _onSeekTo;
+  final VoidCallback? _onForward10;
+  final VoidCallback? _onRewind10;
+  final VoidCallback? _onOpenNowPlaying;
 
   bool get _isAndroid =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
@@ -30,19 +38,39 @@ class BackgroundPlaybackBridge {
     try {
       _channel.setMethodCallHandler((call) async {
         if (call.method == 'onMediaCommand') {
-          switch (call.arguments) {
-            case 'play':
-              _onPlay?.call();
-            case 'pause':
-              _onPause?.call();
-            case 'next':
-              _onNext?.call();
-            case 'previous':
-              _onPrevious?.call();
-          }
+          handleCommand(call.arguments);
         }
       });
     } catch (_) {}
+  }
+
+  /// Dispatches a media command received from the Android notification / MediaSession.
+  void handleCommand(dynamic rawCommand) {
+    final cmd = rawCommand?.toString();
+    if (cmd == null || cmd.isEmpty) return;
+    if (cmd.startsWith('seek:')) {
+      final ms = int.tryParse(cmd.substring(5));
+      if (ms != null) {
+        _onSeekTo?.call(Duration(milliseconds: ms < 0 ? 0 : ms));
+      }
+      return;
+    }
+    switch (cmd) {
+      case 'play':
+        _onPlay?.call();
+      case 'pause':
+        _onPause?.call();
+      case 'next':
+        _onNext?.call();
+      case 'previous':
+        _onPrevious?.call();
+      case 'forward_10':
+        _onForward10?.call();
+      case 'rewind_10':
+        _onRewind10?.call();
+      case 'open_now_playing':
+        _onOpenNowPlaying?.call();
+    }
   }
 
   Future<void> updatePlaybackState({

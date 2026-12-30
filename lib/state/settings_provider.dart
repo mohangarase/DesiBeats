@@ -34,4 +34,18 @@ class SettingsProvider extends ChangeNotifier {
     await _storage.saveSettings(_settings);
     notifyListeners();
   }
+
+  Future<void> setCrossfadeDurationSeconds(int seconds) async {
+    _settings = _settings.copyWith(
+      crossfadeDurationSeconds: seconds.clamp(0, 12),
+    );
+    await _storage.saveSettings(_settings);
+    notifyListeners();
+  }
+
+  Future<void> setAutoResumePlayback(bool value) async {
+    _settings = _settings.copyWith(autoResumePlayback: value);
+    await _storage.saveSettings(_settings);
+    notifyListeners();
+  }
 }

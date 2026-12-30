@@ -13,7 +13,10 @@ enum AudioVisualizerStyle {
   spectrumBars('Bars', Icons.equalizer_rounded),
   mirrorWave('Wave', Icons.graphic_eq_rounded),
   stereoOrbit('Orbit', Icons.track_changes_rounded),
-  bassMatrix('Matrix', Icons.grid_view_rounded);
+  bassMatrix('Matrix', Icons.grid_view_rounded),
+  djVibe('DJ Cat', Icons.pets_rounded),
+  partyGroove('Dance', Icons.accessibility_new_rounded),
+  rocketBlast('Rocket', Icons.rocket_launch_rounded);
 
   const AudioVisualizerStyle(this.label, this.icon);
 
@@ -390,78 +393,89 @@ class _AudioVisualizerViewState extends State<AudioVisualizerView>
               ),
             ),
 
-            // Bottom style picker strip
+            // Bottom style picker strip (horizontally scrollable for all 8 modes)
             Positioned(
               left: 10,
               right: 10,
               bottom: 10,
               child: Container(
                 height: 36,
-                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
+                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 3),
                 decoration: BoxDecoration(
-                  color: AppColors.midnightNavy.withValues(alpha: 0.80),
+                  color: AppColors.midnightNavy.withValues(alpha: 0.84),
                   borderRadius: BorderRadius.circular(22),
                   border: Border.all(
                     color: AppColors.steelBlue.withValues(alpha: 0.55),
                   ),
                 ),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                  children: AudioVisualizerStyle.values.map((st) {
-                    final selected = st == widget.style;
-                    return Expanded(
-                      child: GestureDetector(
-                        key: ValueKey('viz_style_${st.name}'),
-                        behavior: HitTestBehavior.opaque,
-                        onTap: () => widget.onStyleChanged(st),
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 180),
-                          margin: const EdgeInsets.symmetric(horizontal: 2),
-                          decoration: BoxDecoration(
-                            color: selected
-                                ? AppColors.steelAccent.withValues(alpha: 0.9)
-                                : Colors.transparent,
-                            borderRadius: BorderRadius.circular(18),
-                            border: selected
-                                ? Border.all(
-                                    color: AppColors.accentBright.withValues(
-                                      alpha: 0.65,
-                                    ),
-                                  )
-                                : null,
-                          ),
-                          child: Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Icon(
-                                st.icon,
-                                size: 13,
-                                color: selected
-                                    ? AppColors.textPrimary
-                                    : AppColors.textSecondary,
-                              ),
-                              const SizedBox(width: 3),
-                              Flexible(
-                                child: Text(
-                                  st.label,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: 10.5,
-                                    fontWeight: selected
-                                        ? FontWeight.w700
-                                        : FontWeight.w500,
-                                    color: selected
-                                        ? AppColors.textPrimary
-                                        : AppColors.textSecondary,
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      for (var idx = 0;
+                          idx < AudioVisualizerStyle.values.length;
+                          idx++) ...[
+                        if (idx > 0) const SizedBox(width: 4),
+                        Builder(
+                          builder: (_) {
+                            final st = AudioVisualizerStyle.values[idx];
+                            final selected = st == widget.style;
+                            return GestureDetector(
+                              key: ValueKey('viz_style_${st.name}'),
+                              behavior: HitTestBehavior.opaque,
+                              onTap: () => widget.onStyleChanged(st),
+                              child: AnimatedContainer(
+                                duration: const Duration(milliseconds: 180),
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 10),
+                                decoration: BoxDecoration(
+                                  color: selected
+                                      ? AppColors.steelAccent
+                                          .withValues(alpha: 0.92)
+                                      : Colors.transparent,
+                                  borderRadius: BorderRadius.circular(18),
+                                  border: selected
+                                      ? Border.all(
+                                          color: AppColors.accentBright
+                                              .withValues(alpha: 0.65),
+                                        )
+                                      : null,
+                                ),
+                                child: Center(
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        st.icon,
+                                        size: 13,
+                                        color: selected
+                                            ? AppColors.textPrimary
+                                            : AppColors.textSecondary,
+                                      ),
+                                      const SizedBox(width: 4),
+                                      Text(
+                                        st.label,
+                                        style: TextStyle(
+                                          fontSize: 10.5,
+                                          fontWeight: selected
+                                              ? FontWeight.w700
+                                              : FontWeight.w500,
+                                          color: selected
+                                              ? AppColors.textPrimary
+                                              : AppColors.textSecondary,
+                                        ),
+                                      ),
+                                    ],
                                   ),
                                 ),
                               ),
-                            ],
-                          ),
+                            );
+                          },
                         ),
-                      ),
-                    );
-                  }).toList(),
+                      ],
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -510,6 +524,12 @@ class _AudioVisualizerPainter extends CustomPainter {
         _paintStereoOrbit(canvas, size);
       case AudioVisualizerStyle.bassMatrix:
         _paintBassMatrix(canvas, size);
+      case AudioVisualizerStyle.djVibe:
+        _paintDjVibe(canvas, size);
+      case AudioVisualizerStyle.partyGroove:
+        _paintPartyGroove(canvas, size);
+      case AudioVisualizerStyle.rocketBlast:
+        _paintRocketBlast(canvas, size);
     }
   }
 
@@ -886,6 +906,470 @@ class _AudioVisualizerPainter extends CustomPainter {
         canvas.drawRRect(rect, Paint()..color = cellColor);
       }
     }
+  }
+
+  void _paintDjVibe(Canvas canvas, Size size) {
+    final cx = size.width * 0.5;
+    final cy = size.height * 0.52;
+    final minDim = math.min(size.width, size.height);
+    final bobY = -bassEnergy * minDim * 0.065 + math.sin(phase * 1.4) * bassEnergy * 4.0;
+    final tilt = math.sin(phase * 0.9) * (0.04 + bassEnergy * 0.08);
+    final headR = minDim * 0.255 * (1.0 + bassEnergy * 0.06);
+
+    // Bass aura rings behind DJ Cat
+    for (var ring = 0; ring < 3; ring++) {
+      final ringR = headR * (1.28 + ring * 0.26) + bassEnergy * 16.0;
+      canvas.drawCircle(
+        Offset(cx, cy + bobY),
+        ringR,
+        Paint()
+          ..color = AppColors.accentBright
+              .withValues(alpha: (0.28 - ring * 0.08) * (0.25 + bassEnergy * 0.75))
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2.0,
+      );
+    }
+
+    canvas.save();
+    canvas.translate(cx, cy + bobY);
+    canvas.rotate(tilt);
+
+    // Cat ears
+    final earFill = Paint()..color = AppColors.oxfordBlue;
+    final earStroke = Paint()
+      ..color = AppColors.accentSoft
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.4
+      ..strokeJoin = StrokeJoin.round;
+    final innerEarFill = Paint()
+      ..color = AppColors.accentBright.withValues(alpha: 0.45 + highEnergy * 0.5);
+
+    for (final dir in const [-1.0, 1.0]) {
+      final wiggle = dir * highEnergy * 6.0;
+      final ear = Path()
+        ..moveTo(dir * headR * 0.34, -headR * 0.76)
+        ..lineTo(dir * headR * 0.88 + wiggle, -headR * 1.26 - bassEnergy * 6.0)
+        ..lineTo(dir * headR * 0.94, -headR * 0.38)
+        ..close();
+      canvas.drawPath(ear, earFill);
+      canvas.drawPath(ear, earStroke);
+
+      final inner = Path()
+        ..moveTo(dir * headR * 0.46, -headR * 0.72)
+        ..lineTo(dir * headR * 0.80 + wiggle, -headR * 1.06 - bassEnergy * 4.0)
+        ..lineTo(dir * headR * 0.84, -headR * 0.48)
+        ..close();
+      canvas.drawPath(inner, innerEarFill);
+    }
+
+    // Headphone band arch
+    canvas.drawArc(
+      Rect.fromCircle(center: Offset.zero, radius: headR * 1.13),
+      math.pi * 1.06,
+      math.pi * 0.88,
+      false,
+      Paint()
+        ..color = AppColors.steelAccent
+        ..style = PaintingStyle.stroke
+        ..strokeCap = StrokeCap.round
+        ..strokeWidth = 6.0,
+    );
+
+    // Headphone earcups pulsing with L/R stereo peaks
+    for (var side = -1; side <= 1; side += 2) {
+      final cupLevel = side < 0 ? peakL : peakR;
+      final cupRect = RRect.fromRectAndRadius(
+        Rect.fromCenter(
+          center: Offset(side * headR * 1.10, headR * 0.04),
+          width: headR * (0.28 + cupLevel * 0.07),
+          height: headR * (0.64 + cupLevel * 0.12),
+        ),
+        const Radius.circular(10),
+      );
+      canvas.drawRRect(cupRect, Paint()..color = AppColors.steelAccent);
+      canvas.drawRRect(
+        cupRect,
+        Paint()
+          ..color = AppColors.accentSoft
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2.0,
+      );
+    }
+
+    // Cat head face
+    canvas.drawCircle(
+      Offset.zero,
+      headR,
+      Paint()
+        ..shader = RadialGradient(
+          colors: [
+            AppColors.steelBlue.withValues(alpha: 0.95),
+            AppColors.oxfordBlue,
+          ],
+        ).createShader(Rect.fromCircle(center: Offset.zero, radius: headR)),
+    );
+    canvas.drawCircle(
+      Offset.zero,
+      headR,
+      Paint()
+        ..color = AppColors.accentBright
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.4,
+    );
+
+    // Glowing cheeks (mid energy)
+    final cheekPaint = Paint()
+      ..color = const Color(0xFF7DE2D1).withValues(alpha: 0.18 + midEnergy * 0.45);
+    canvas.drawCircle(Offset(-headR * 0.56, headR * 0.18), headR * 0.13, cheekPaint);
+    canvas.drawCircle(Offset(headR * 0.56, headR * 0.18), headR * 0.13, cheekPaint);
+
+    // Eyes: happy ^ ^ bounce on strong beat drop, glowing eyes otherwise
+    final eyePaint = Paint()
+      ..color = AppColors.textPrimary
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round
+      ..strokeWidth = 2.8;
+    final eyeY = -headR * 0.12;
+    if (bassEnergy > 0.34) {
+      for (final dir in const [-1.0, 1.0]) {
+        final ex = dir * headR * 0.34;
+        final arch = Path()
+          ..moveTo(ex - headR * 0.13, eyeY + 3)
+          ..quadraticBezierTo(ex, eyeY - headR * 0.13, ex + headR * 0.13, eyeY + 3);
+        canvas.drawPath(arch, eyePaint);
+      }
+    } else {
+      for (final dir in const [-1.0, 1.0]) {
+        final ex = dir * headR * 0.34;
+        canvas.drawCircle(
+          Offset(ex, eyeY),
+          headR * (0.10 + midEnergy * 0.03),
+          Paint()..color = AppColors.accentSoft,
+        );
+        canvas.drawCircle(
+          Offset(ex + 2, eyeY - 2),
+          headR * 0.038,
+          Paint()..color = AppColors.textPrimary,
+        );
+      }
+    }
+
+    // Little cat nose
+    final nose = Path()
+      ..moveTo(-5, headR * 0.06)
+      ..lineTo(5, headR * 0.06)
+      ..lineTo(0, headR * 0.14)
+      ..close();
+    canvas.drawPath(nose, Paint()..color = AppColors.accentSoft);
+
+    // Live DSP spectrum equalizer mouth!
+    const mouthBars = 11;
+    final mouthW = headR * 0.88;
+    final barSpacing = mouthW / mouthBars;
+    for (var i = 0; i < mouthBars; i++) {
+      final binIdx = ((i - mouthBars ~/ 2).abs() * 4).clamp(0, 63);
+      final mMag = bins[binIdx];
+      final h = 3.0 + mMag * headR * 0.32;
+      final bx = -mouthW * 0.5 + (i + 0.5) * barSpacing;
+      canvas.drawLine(
+        Offset(bx, headR * 0.42 - h * 0.5),
+        Offset(bx, headR * 0.42 + h * 0.5),
+        Paint()
+          ..color = Color.lerp(AppColors.accentBright, AppColors.accentSoft, mMag)!
+          ..strokeCap = StrokeCap.round
+          ..strokeWidth = 3.0,
+      );
+    }
+
+    // Whiskers
+    final whiskerPaint = Paint()
+      ..color = AppColors.accentSoft.withValues(alpha: 0.65)
+      ..strokeWidth = 1.6
+      ..strokeCap = StrokeCap.round;
+    for (final dir in const [-1.0, 1.0]) {
+      canvas.drawLine(
+        Offset(dir * headR * 0.64, headR * 0.08),
+        Offset(dir * headR * 0.96, headR * 0.01 - highEnergy * 4),
+        whiskerPaint,
+      );
+      canvas.drawLine(
+        Offset(dir * headR * 0.64, headR * 0.20),
+        Offset(dir * headR * 0.96, headR * 0.26 + highEnergy * 4),
+        whiskerPaint,
+      );
+    }
+
+    canvas.restore();
+
+    // Floating beat music notes reacting to high frequencies
+    if (highEnergy > 0.08 || bassEnergy > 0.08) {
+      for (var n = 0; n < 3; n++) {
+        final offsetAngle = phase * 1.3 + n * 2.1;
+        final nx = cx + math.cos(offsetAngle) * (headR * (1.28 + n * 0.14));
+        final ny = cy - headR * 0.95 + math.sin(offsetAngle * 1.2) * (10 + highEnergy * 18);
+        final notePaint = Paint()
+          ..color = AppColors.accentSoft.withValues(alpha: (0.35 + highEnergy * 0.65).clamp(0.0, 1.0))
+          ..strokeWidth = 2.0
+          ..style = PaintingStyle.stroke;
+        canvas.drawCircle(Offset(nx, ny), 3.6, Paint()..color = notePaint.color);
+        canvas.drawLine(Offset(nx + 3.2, ny), Offset(nx + 3.2, ny - 12), notePaint);
+        canvas.drawLine(Offset(nx + 3.2, ny - 12), Offset(nx + 9, ny - 9), notePaint);
+      }
+    }
+  }
+
+  void _paintPartyGroove(Canvas canvas, Size size) {
+    final cx = size.width * 0.5;
+    final floorY = size.height * 0.84;
+    final minDim = math.min(size.width, size.height);
+    final jumpY = bassEnergy * minDim * 0.12;
+    final sway = math.sin(phase * 1.7) * (8.0 + midEnergy * 20.0);
+
+    // Dance floor shockwave ellipses
+    canvas.drawOval(
+      Rect.fromCenter(
+        center: Offset(cx, floorY),
+        width: minDim * (0.42 + bassEnergy * 0.25),
+        height: 12 + bassEnergy * 8,
+      ),
+      Paint()
+        ..color = AppColors.accentBright.withValues(alpha: 0.22 + bassEnergy * 0.4)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.0,
+    );
+
+    // Twin side speaker towers pumping with peakL and peakR
+    for (var side = -1; side <= 1; side += 2) {
+      final level = side < 0 ? peakL : peakR;
+      final towerX = cx + side * minDim * 0.36;
+      final towerH = minDim * 0.44;
+      final towerW = minDim * 0.18;
+      final towerRect = RRect.fromRectAndRadius(
+        Rect.fromLTWH(towerX - towerW * 0.5, floorY - towerH, towerW, towerH),
+        const Radius.circular(8),
+      );
+      canvas.drawRRect(towerRect, Paint()..color = AppColors.oxfordBlue);
+      canvas.drawRRect(
+        towerRect,
+        Paint()
+          ..color = AppColors.steelAccent
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.8,
+      );
+
+      final coneY1 = floorY - towerH * 0.32;
+      final coneY2 = floorY - towerH * 0.72;
+      final rBig = towerW * (0.28 + level * 0.10);
+      final rSmall = towerW * (0.20 + highEnergy * 0.08);
+      canvas.drawCircle(Offset(towerX, coneY1), rBig, Paint()..color = AppColors.steelAccent);
+      canvas.drawCircle(
+        Offset(towerX, coneY1),
+        rBig * 0.45,
+        Paint()..color = AppColors.accentSoft,
+      );
+      canvas.drawCircle(Offset(towerX, coneY2), rSmall, Paint()..color = AppColors.steelAccent);
+    }
+
+    // Dancing character in center
+    final bodyPaint = Paint()
+      ..color = AppColors.accentSoft
+      ..strokeCap = StrokeCap.round
+      ..strokeWidth = 4.2
+      ..style = PaintingStyle.stroke;
+
+    final hip = Offset(cx + sway * 0.45, floorY - minDim * 0.24 - jumpY);
+    final shoulder = Offset(cx + sway * 0.85, hip.dy - minDim * 0.18);
+    final headCenter = Offset(shoulder.dx + sway * 0.2, shoulder.dy - minDim * 0.11);
+
+    // Legs grooving
+    final kneeBend = bassEnergy * 10.0;
+    canvas.drawLine(hip, Offset(cx - 16 + sway * 0.2, floorY - 18 - kneeBend), bodyPaint);
+    canvas.drawLine(
+      Offset(cx - 16 + sway * 0.2, floorY - 18 - kneeBend),
+      Offset(cx - 22, floorY - jumpY * 0.25),
+      bodyPaint,
+    );
+    canvas.drawLine(hip, Offset(cx + 16 + sway * 0.2, floorY - 18 - kneeBend), bodyPaint);
+    canvas.drawLine(
+      Offset(cx + 16 + sway * 0.2, floorY - 18 - kneeBend),
+      Offset(cx + 22, floorY - jumpY * 0.25),
+      bodyPaint,
+    );
+
+    // Torso
+    canvas.drawLine(hip, shoulder, bodyPaint..strokeWidth = 5.0);
+
+    // Pumping arms waving cleanly to mid & high frequencies
+    final armWaveL = math.sin(phase * 2.4) * (12 + midEnergy * 24);
+    final armWaveR = math.cos(phase * 2.4) * (12 + highEnergy * 24);
+    final lElbow = Offset(shoulder.dx - 20, shoulder.dy + 6 - armWaveL * 0.4);
+    final lHand = Offset(lElbow.dx - 12, lElbow.dy - 16 - armWaveL * 0.6);
+    final rElbow = Offset(shoulder.dx + 20, shoulder.dy + 6 - armWaveR * 0.4);
+    final rHand = Offset(rElbow.dx + 12, rElbow.dy - 16 - armWaveR * 0.6);
+
+    bodyPaint.strokeWidth = 3.8;
+    canvas.drawLine(shoulder, lElbow, bodyPaint);
+    canvas.drawLine(lElbow, lHand, bodyPaint);
+    canvas.drawLine(shoulder, rElbow, bodyPaint);
+    canvas.drawLine(rElbow, rHand, bodyPaint);
+
+    // Glowing hands
+    canvas.drawCircle(lHand, 4.5, Paint()..color = AppColors.accentBright);
+    canvas.drawCircle(rHand, 4.5, Paint()..color = AppColors.accentBright);
+
+    // Head + cool shades
+    final headR = minDim * 0.085;
+    canvas.drawCircle(headCenter, headR, Paint()..color = AppColors.oxfordBlue);
+    canvas.drawCircle(
+      headCenter,
+      headR,
+      Paint()
+        ..color = AppColors.accentSoft
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.6,
+    );
+    // Cool visor shades glowing with bass
+    final shadesRect = RRect.fromRectAndRadius(
+      Rect.fromCenter(
+        center: Offset(headCenter.dx, headCenter.dy - 1),
+        width: headR * 1.5,
+        height: headR * 0.48,
+      ),
+      const Radius.circular(4),
+    );
+    canvas.drawRRect(
+      shadesRect,
+      Paint()
+        ..color = Color.lerp(
+          AppColors.steelAccent,
+          const Color(0xFF7DE2D1),
+          bassEnergy,
+        )!,
+    );
+  }
+
+  void _paintRocketBlast(Canvas canvas, Size size) {
+    final cx = size.width * 0.5;
+    final minDim = math.min(size.width, size.height);
+    final lift = bassEnergy * minDim * 0.14;
+    final shakeX = math.sin(phase * 11.0) * bassEnergy * 3.5;
+    final rocketCenter = Offset(cx + shakeX, size.height * 0.46 - lift);
+    final bodyW = minDim * 0.18;
+    final bodyH = minDim * 0.36;
+
+    // Speed-streak stars reacting to high frequencies
+    final starPaint = Paint()
+      ..color = AppColors.accentSoft.withValues(alpha: 0.25 + highEnergy * 0.55)
+      ..strokeCap = StrokeCap.round
+      ..strokeWidth = 1.8;
+    for (var s = 0; s < 14; s++) {
+      final binIdx = (s * 4).clamp(0, 63);
+      final sx = ((s * 73) % 100) / 100.0 * size.width;
+      final syBase = ((s * 41) % 100) / 100.0 * size.height;
+      final len = 4.0 + bins[binIdx] * 18.0;
+      canvas.drawLine(Offset(sx, syBase), Offset(sx, syBase + len), starPaint);
+    }
+
+    // Bass-driven plasma exhaust plume
+    final flameBaseY = rocketCenter.dy + bodyH * 0.48;
+    final flameLen = minDim * (0.12 + bassEnergy * 0.34);
+    final outerFlame = Path()
+      ..moveTo(rocketCenter.dx - bodyW * 0.36, flameBaseY)
+      ..quadraticBezierTo(
+        rocketCenter.dx - bodyW * 0.42,
+        flameBaseY + flameLen * 0.55,
+        rocketCenter.dx + math.sin(phase * 9.0) * 5.0,
+        flameBaseY + flameLen,
+      )
+      ..quadraticBezierTo(
+        rocketCenter.dx + bodyW * 0.42,
+        flameBaseY + flameLen * 0.55,
+        rocketCenter.dx + bodyW * 0.36,
+        flameBaseY,
+      )
+      ..close();
+    canvas.drawPath(
+      outerFlame,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [
+            const Color(0xFF7DE2D1),
+            AppColors.accentBright,
+            AppColors.steelAccent.withValues(alpha: 0.05),
+          ],
+        ).createShader(
+          Rect.fromLTWH(
+            rocketCenter.dx - bodyW,
+            flameBaseY,
+            bodyW * 2,
+            flameLen,
+          ),
+        ),
+    );
+
+    final innerFlame = Path()
+      ..moveTo(rocketCenter.dx - bodyW * 0.18, flameBaseY)
+      ..lineTo(rocketCenter.dx, flameBaseY + flameLen * 0.65)
+      ..lineTo(rocketCenter.dx + bodyW * 0.18, flameBaseY)
+      ..close();
+    canvas.drawPath(innerFlame, Paint()..color = AppColors.textPrimary);
+
+    // Side fins
+    final finPaint = Paint()..color = AppColors.steelAccent;
+    for (final dir in const [-1.0, 1.0]) {
+      final fin = Path()
+        ..moveTo(rocketCenter.dx + dir * bodyW * 0.45, rocketCenter.dy + bodyH * 0.16)
+        ..lineTo(rocketCenter.dx + dir * bodyW * 0.96, rocketCenter.dy + bodyH * 0.48)
+        ..lineTo(rocketCenter.dx + dir * bodyW * 0.40, rocketCenter.dy + bodyH * 0.44)
+        ..close();
+      canvas.drawPath(fin, finPaint);
+    }
+
+    // Rocket hull
+    final hull = Path()
+      ..moveTo(rocketCenter.dx, rocketCenter.dy - bodyH * 0.56)
+      ..quadraticBezierTo(
+        rocketCenter.dx + bodyW * 0.65,
+        rocketCenter.dy - bodyH * 0.10,
+        rocketCenter.dx + bodyW * 0.46,
+        rocketCenter.dy + bodyH * 0.48,
+      )
+      ..lineTo(rocketCenter.dx - bodyW * 0.46, rocketCenter.dy + bodyH * 0.48)
+      ..quadraticBezierTo(
+        rocketCenter.dx - bodyW * 0.65,
+        rocketCenter.dy - bodyH * 0.10,
+        rocketCenter.dx,
+        rocketCenter.dy - bodyH * 0.56,
+      )
+      ..close();
+    canvas.drawPath(hull, Paint()..color = AppColors.oxfordBlue);
+    canvas.drawPath(
+      hull,
+      Paint()
+        ..color = AppColors.accentSoft
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.4,
+    );
+
+    // Glowing cockpit porthole pulsing with mid/bass energy
+    final portCenter = Offset(rocketCenter.dx, rocketCenter.dy - bodyH * 0.08);
+    canvas.drawCircle(
+      portCenter,
+      bodyW * (0.28 + midEnergy * 0.05),
+      Paint()..color = AppColors.accentBright,
+    );
+    canvas.drawCircle(
+      portCenter,
+      bodyW * 0.18,
+      Paint()..color = AppColors.midnightNavy,
+    );
+    canvas.drawCircle(
+      Offset(portCenter.dx - 2, portCenter.dy - 2),
+      bodyW * 0.06,
+      Paint()..color = AppColors.textPrimary,
+    );
   }
 
   @override

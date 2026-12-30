@@ -20,20 +20,33 @@ class MainActivity : FlutterActivity() {
         private const val LOCAL_AUDIO_CHANNEL = "com.velour.music/local_audio"
         private const val DSP_PLAYER_CHANNEL = "com.velour.music/dsp_player"
         private const val GLOBAL_EQ_CHANNEL = "com.velour.music/global_eq"
+        private const val AUDIO_SYNC_CHANNEL = "com.velour.music/audio_sync"
         private const val REQ_POST_NOTIFICATIONS = 9001
         private const val REQ_AUDIO_PERMISSION = 9002
+        private const val REQ_SYNC_PERMISSIONS = 9003
     }
 
     private var playbackChannel: MethodChannel? = null
     private var dspPlayerChannel: MethodChannel? = null
     private var globalEqChannel: MethodChannel? = null
+    private var audioSyncChannel: MethodChannel? = null
     private var nativeAudioEngine: NativeAudioEngine? = null
+    private var multiDeviceSyncManager: MultiDeviceSyncManager? = null
     private var pendingPermissionResult: MethodChannel.Result? = null
+    private var pendingSyncPermissionResult: MethodChannel.Result? = null
     private var notificationRequested = false
     private val scannerExecutor = Executors.newSingleThreadExecutor()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(MusicForegroundService.EXTRA_OPEN_NOW_PLAYING, false)) {
+            playbackChannel?.invokeMethod("onMediaCommand", "open_now_playing")
+        }
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -164,6 +177,30 @@ class MainActivity : FlutterActivity() {
                     engine.seekTo(posMs)
                     result.success(null)
                 }
+                "setPlaybackSpeed" -> {
+                    val speed = (call.argument<Number>("speed") ?: 1.0).toFloat()
+                    engine.setPlaybackSpeed(speed)
+                    result.success(null)
+                }
+                "setGaplessEnabled" -> {
+                    val enabled = call.argument<Boolean>("enabled") ?: true
+                    engine.setGaplessEnabled(enabled)
+                    result.success(null)
+                }
+                "setSleepFadeGain" -> {
+                    val gain = (call.argument<Number>("gain") ?: 1.0).toFloat()
+                    engine.setSleepFadeGain(gain)
+                    result.success(null)
+                }
+                "preloadNext" -> {
+                    val uri = call.argument<String>("uri") ?: ""
+                    result.success(engine.preloadNext(uri))
+                }
+                "crossfadeTo" -> {
+                    val uri = call.argument<String>("uri") ?: ""
+                    val crossfadeMs = (call.argument<Number>("crossfadeMs") ?: 0).toInt()
+                    result.success(engine.crossfadeTo(uri, crossfadeMs))
+                }
                 "stop" -> {
                     engine.stop()
                     result.success(null)
@@ -216,6 +253,111 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+
+        // Local Multi-Device Audio Sync Channel (Wi-Fi Direct + UDP Audio + TCP Control)
+        val syncChannel = MethodChannel(messenger, AUDIO_SYNC_CHANNEL)
+        audioSyncChannel = syncChannel
+        multiDeviceSyncManager?.destroy()
+        val syncMgr = MultiDeviceSyncManager(applicationContext, engine) { event, payload ->
+            runOnUiThread {
+                audioSyncChannel?.invokeMethod(
+                    "onSyncEvent",
+                    mapOf("event" to event, "data" to payload)
+                )
+            }
+        }
+        multiDeviceSyncManager = syncMgr
+
+        syncChannel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "hasPermissions" -> result.success(syncMgr.hasSyncPermissions())
+                "requestPermissions" -> {
+                    if (syncMgr.hasSyncPermissions()) {
+                        result.success(true)
+                    } else {
+                        pendingSyncPermissionResult?.error("CANCELLED", "Superseded", null)
+                        pendingSyncPermissionResult = result
+                        ActivityCompat.requestPermissions(
+                            this,
+                            syncMgr.requiredPermissions(),
+                            REQ_SYNC_PERMISSIONS
+                        )
+                    }
+                }
+                "startHostSession" -> {
+                    val sessionId = call.argument<String>("sessionId") ?: ""
+                    val deviceName = call.argument<String>("deviceName") ?: (Build.MODEL ?: "Host")
+                    result.success(syncMgr.startHostSession(sessionId, deviceName))
+                }
+                "startReceiverStandby" -> {
+                    val deviceName = call.argument<String>("deviceName") ?: (Build.MODEL ?: "Receiver")
+                    result.success(syncMgr.startReceiverStandby(deviceName))
+                }
+                "discoverPeers" -> {
+                    result.success(syncMgr.discoverPeersAndServices())
+                }
+                "sendConnectionRequest" -> {
+                    val deviceId = call.argument<String>("deviceId") ?: ""
+                    val asHostInvite = call.argument<Boolean>("asHostInvite") ?: true
+                    result.success(syncMgr.sendConnectionRequestToPeer(deviceId, asHostInvite))
+                }
+                "respondToRequest" -> {
+                    val reqId = call.argument<String>("requestId") ?: ""
+                    val accept = call.argument<Boolean>("accept") ?: false
+                    syncMgr.respondToConnectionRequest(reqId, accept)
+                    result.success(null)
+                }
+                "removeReceiver" -> {
+                    val deviceId = call.argument<String>("deviceId") ?: ""
+                    syncMgr.removeReceiver(deviceId)
+                    result.success(null)
+                }
+                "broadcastCommand" -> {
+                    @Suppress("UNCHECKED_CAST")
+                    val cmd = (call.arguments as? Map<String, Any?>) ?: emptyMap()
+                    syncMgr.broadcastHostPlaybackCommand(cmd)
+                    result.success(null)
+                }
+                "stopSession" -> {
+                    val notifyRemote = call.argument<Boolean>("notifyRemote") ?: true
+                    syncMgr.stopAllSessions(notifyRemote)
+                    result.success(null)
+                }
+                "setReceiverVolume" -> {
+                    val gain = (call.argument<Number>("gain") ?: 1.0).toFloat()
+                    syncMgr.setLocalReceiverVolume(gain)
+                    result.success(null)
+                }
+                "setSpeakerChannelMode" -> {
+                    val mode = (call.argument<Number>("mode") ?: 0).toInt()
+                    syncMgr.setSpeakerChannelMode(mode)
+                    result.success(null)
+                }
+                "sendPartyMessage" -> {
+                    @Suppress("UNCHECKED_CAST")
+                    val msg = (call.argument<Map<String, Any?>>("message")) ?: emptyMap()
+                    val targetDeviceId = call.argument<String>("targetDeviceId")
+                    syncMgr.sendPartyMessage(msg, targetDeviceId)
+                    result.success(null)
+                }
+                "setPendingJoinCredentials" -> {
+                    val pinHash = call.argument<String>("pinHash")
+                    val qrToken = call.argument<String>("qrToken")
+                    syncMgr.setPendingJoinCredentials(pinHash, qrToken)
+                    result.success(null)
+                }
+                "triggerResync" -> {
+                    syncMgr.triggerResyncSnapshot()
+                    result.success(null)
+                }
+                "setAppBackgrounded" -> {
+                    val inBg = call.argument<Boolean>("inBackground") ?: false
+                    syncMgr.setAppInBackground(inBg)
+                    result.success(null)
+                }
+                else -> result.notImplemented()
+            }
+        }
     }
 
     private fun requiredAudioPermission(): String {
@@ -244,6 +386,11 @@ class MainActivity : FlutterActivity() {
                 grantResults[0] == PackageManager.PERMISSION_GRANTED
             pendingPermissionResult?.success(granted)
             pendingPermissionResult = null
+        } else if (requestCode == REQ_SYNC_PERMISSIONS) {
+            val granted = grantResults.isNotEmpty() &&
+                grantResults.all { it == PackageManager.PERMISSION_GRANTED }
+            pendingSyncPermissionResult?.success(granted)
+            pendingSyncPermissionResult = null
         }
     }
 
@@ -268,6 +415,8 @@ class MainActivity : FlutterActivity() {
     override fun onDestroy() {
         MusicForegroundService.commandListener = null
         GlobalEqualizerCoordinator.stateListener = null
+        multiDeviceSyncManager?.destroy()
+        multiDeviceSyncManager = null
         nativeAudioEngine?.destroy()
         nativeAudioEngine = null
         scannerExecutor.shutdownNow()

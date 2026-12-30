@@ -27,12 +27,15 @@ class MusicForegroundService : Service() {
         const val ACTION_PLAY_PAUSE = "com.velour.music.ACTION_PLAY_PAUSE"
         const val ACTION_NEXT = "com.velour.music.ACTION_NEXT"
         const val ACTION_PREVIOUS = "com.velour.music.ACTION_PREVIOUS"
+        const val ACTION_REWIND_10 = "com.velour.music.ACTION_REWIND_10"
+        const val ACTION_FORWARD_10 = "com.velour.music.ACTION_FORWARD_10"
 
         const val EXTRA_TITLE = "title"
         const val EXTRA_ARTIST = "artist"
         const val EXTRA_IS_PLAYING = "isPlaying"
         const val EXTRA_DURATION_MS = "durationMs"
         const val EXTRA_POSITION_MS = "positionMs"
+        const val EXTRA_OPEN_NOW_PLAYING = "open_now_playing"
 
         @Volatile
         var commandListener: ((String) -> Unit)? = null
@@ -73,6 +76,14 @@ class MusicForegroundService : Service() {
             }
             ACTION_PREVIOUS -> {
                 commandListener?.invoke("previous")
+                return START_STICKY
+            }
+            ACTION_REWIND_10 -> {
+                commandListener?.invoke("rewind_10")
+                return START_STICKY
+            }
+            ACTION_FORWARD_10 -> {
+                commandListener?.invoke("forward_10")
                 return START_STICKY
             }
             ACTION_UPDATE -> {
@@ -120,6 +131,25 @@ class MusicForegroundService : Service() {
                     commandListener?.invoke("previous")
                 }
 
+                override fun onSeekTo(pos: Long) {
+                    val safePos = if (durationMs > 0L) {
+                        pos.coerceIn(0L, durationMs)
+                    } else {
+                        pos.coerceAtLeast(0L)
+                    }
+                    positionMs = safePos
+                    updateMediaSessionState()
+                    commandListener?.invoke("seek:$safePos")
+                }
+
+                override fun onFastForward() {
+                    commandListener?.invoke("forward_10")
+                }
+
+                override fun onRewind() {
+                    commandListener?.invoke("rewind_10")
+                }
+
                 override fun onStop() {
                     commandListener?.invoke("pause")
                 }
@@ -147,11 +177,15 @@ class MusicForegroundService : Service() {
             PlaybackState.ACTION_PLAY_PAUSE or
             PlaybackState.ACTION_SKIP_TO_NEXT or
             PlaybackState.ACTION_SKIP_TO_PREVIOUS or
+            PlaybackState.ACTION_SEEK_TO or
+            PlaybackState.ACTION_FAST_FORWARD or
+            PlaybackState.ACTION_REWIND or
             PlaybackState.ACTION_STOP
 
+        val safePos = if (durationMs > 0L) positionMs.coerceIn(0L, durationMs) else positionMs.coerceAtLeast(0L)
         val playbackState = PlaybackState.Builder()
             .setActions(actions)
-            .setState(stateCode, positionMs, if (isPlaying) 1.0f else 0f)
+            .setState(stateCode, safePos, if (isPlaying) 1.0f else 0f)
             .build()
         session.setPlaybackState(playbackState)
     }
@@ -159,6 +193,7 @@ class MusicForegroundService : Service() {
     private fun buildNotification(): Notification {
         val launchIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_OPEN_NOW_PLAYING, true)
         }
         val contentPendingIntent = PendingIntent.getActivity(
             this,
@@ -168,7 +203,9 @@ class MusicForegroundService : Service() {
         )
 
         val prevPending = servicePendingIntent(ACTION_PREVIOUS, 101)
+        val rewPending = servicePendingIntent(ACTION_REWIND_10, 104)
         val playPausePending = servicePendingIntent(ACTION_PLAY_PAUSE, 102)
+        val ffPending = servicePendingIntent(ACTION_FORWARD_10, 105)
         val nextPending = servicePendingIntent(ACTION_NEXT, 103)
 
         val prevAction = Notification.Action.Builder(
@@ -177,10 +214,22 @@ class MusicForegroundService : Service() {
             prevPending
         ).build()
 
+        val rewAction = Notification.Action.Builder(
+            android.R.drawable.ic_media_rew,
+            "Rewind 10s",
+            rewPending
+        ).build()
+
         val playPauseAction = Notification.Action.Builder(
             if (isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
             if (isPlaying) "Pause" else "Play",
             playPausePending
+        ).build()
+
+        val ffAction = Notification.Action.Builder(
+            android.R.drawable.ic_media_ff,
+            "Forward 10s",
+            ffPending
         ).build()
 
         val nextAction = Notification.Action.Builder(
@@ -203,14 +252,17 @@ class MusicForegroundService : Service() {
             .setContentIntent(contentPendingIntent)
             .setOngoing(isPlaying)
             .setOnlyAlertOnce(true)
+            .setShowWhen(false)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .addAction(prevAction)
+            .addAction(rewAction)
             .addAction(playPauseAction)
+            .addAction(ffAction)
             .addAction(nextAction)
             .setStyle(
                 Notification.MediaStyle()
                     .setMediaSession(mediaSession?.sessionToken)
-                    .setShowActionsInCompactView(0, 1, 2)
+                    .setShowActionsInCompactView(0, 2, 4)
             )
             .build()
     }

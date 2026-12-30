@@ -1,0 +1,1245 @@
+package com.velour.music.velour_music
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.net.wifi.WpsInfo
+import android.net.wifi.p2p.WifiP2pConfig
+import android.net.wifi.p2p.WifiP2pDevice
+import android.net.wifi.p2p.WifiP2pDeviceList
+import android.net.wifi.p2p.WifiP2pInfo
+import android.net.wifi.p2p.WifiP2pManager
+import android.net.wifi.p2p.nsd.WifiP2pDnsSdServiceInfo
+import android.net.wifi.p2p.nsd.WifiP2pDnsSdServiceRequest
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import androidx.core.content.ContextCompat
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.BufferedWriter
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.abs
+
+/**
+ * Native Android Wi-Fi Direct + UDP (IMA-ADPCM) + TCP Control engine for
+ * Local Multi-Device Audio Sync (Host master / Receiver synchronized speaker playback).
+ */
+class MultiDeviceSyncManager(
+    private val context: Context,
+    private val nativeAudioEngine: NativeAudioEngine,
+    private val onSyncEvent: (event: String, payload: Map<String, Any?>) -> Unit
+) {
+    companion object {
+        const val SERVICE_INSTANCE = "DesiBeatsSync"
+        const val SERVICE_TYPE = "_desibeats_sync._tcp"
+        const val CONTROL_PORT = 45890
+        const val RECEIVER_UDP_PORT = 45892
+        private const val TARGET_JITTER_PACKETS = 3 // ~60ms @ 20ms/packet
+        private const val TARGET_JITTER_MS = 60L
+    }
+
+    private enum class Role { NONE, HOST, RECEIVER }
+
+    private data class PeerMetadata(
+        val deviceAddress: String,
+        var deviceName: String,
+        var sessionId: String? = null,
+        var role: String = "unknown",
+        var p2pStatus: Int = WifiP2pDevice.AVAILABLE
+    )
+
+    private data class ConnectedReceiverClient(
+        val peerId: String,
+        val deviceName: String,
+        val socket: Socket,
+        val writer: BufferedWriter,
+        var udpAddress: InetAddress,
+        var udpPort: Int = RECEIVER_UDP_PORT,
+        var accepted: Boolean = false,
+        var lastSeenMs: Long = System.currentTimeMillis()
+    )
+
+    private data class PendingOutgoingInvite(
+        val requestId: String,
+        val peerId: String,
+        val deviceName: String
+    )
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val wifiP2pManager =
+        context.getSystemService(Context.WIFI_P2P_SERVICE) as? WifiP2pManager
+    private var p2pChannel: WifiP2pManager.Channel? = null
+    private var receiverRegistered = false
+
+    private val role = AtomicInteger(Role.NONE.ordinal)
+    private var localDeviceName: String = Build.MODEL ?: "DesiBeats Device"
+    private var sessionId: String = ""
+    private var sessionHash: Int = 0
+    private val trackGeneration = AtomicInteger(1)
+    private val udpSequence = AtomicInteger(0)
+
+    // Host networking state
+    private val hostRunning = AtomicBoolean(false)
+    private var tcpServerSocket: ServerSocket? = null
+    private var hostUdpSocket: DatagramSocket? = null
+    private var tcpAcceptThread: Thread? = null
+    private var hostAudioThread: Thread? = null
+    private var localServiceInfo: WifiP2pDnsSdServiceInfo? = null
+    private val receiversById = ConcurrentHashMap<String, ConnectedReceiverClient>()
+    private val pendingOutgoingInvites = ConcurrentHashMap<String, PendingOutgoingInvite>()
+    private val pendingIncomingRequests = ConcurrentHashMap<String, ConnectedReceiverClient>()
+
+    // Receiver networking & sync state
+    private val receiverRunning = AtomicBoolean(false)
+    private var receiverTcpSocket: Socket? = null
+    private var receiverTcpWriter: BufferedWriter? = null
+    private var receiverUdpSocket: DatagramSocket? = null
+    private var receiverControlThread: Thread? = null
+    private var receiverUdpThread: Thread? = null
+    private var receiverFeederThread: Thread? = null
+    private var clockSyncThread: Thread? = null
+    private var connectedHostAddress: InetAddress? = null
+    private val jitterBuffer = AudioJitterBuffer()
+
+    // Authoritative timeline / clock synchronization state
+    @Volatile
+    private var lastPlaybackStateJson: JSONObject? = null
+    private val syncedPlaying = AtomicBoolean(false)
+    private val syncedSpeedBits = AtomicInteger(java.lang.Float.floatToRawIntBits(1.0f))
+    private val clockOffsetUs = AtomicLong(0L)
+    private val bestRttUs = AtomicLong(Long.MAX_VALUE)
+    private val lastRttMs = AtomicLong(0L)
+    private val lastDriftMs = AtomicInteger(0)
+    private val resyncCount = AtomicInteger(0)
+    private val decodeErrorCount = AtomicInteger(0)
+    private val hostTimelinePosMs = AtomicLong(0L)
+    private val hostTimelineStampUs = AtomicLong(0L)
+    private val scheduledStartHostUs = AtomicLong(0L)
+
+    private val discoveredPeers = ConcurrentHashMap<String, PeerMetadata>()
+    private val serviceListeners = CopyOnWriteArrayList<WifiP2pDnsSdServiceRequest>()
+    private var pendingTargetConnectAddress: String? = null
+    private var pendingTargetRoleForConnect: Role = Role.NONE
+
+    private val p2pReceiver = object : BroadcastReceiver() {
+        @SuppressLint("MissingPermission")
+        override fun onReceive(ctx: Context?, intent: Intent?) {
+            when (intent?.action) {
+                WifiP2pManager.WIFI_P2P_STATE_CHANGED_ACTION -> {
+                    val state = intent.getIntExtra(
+                        WifiP2pManager.EXTRA_WIFI_STATE,
+                        WifiP2pManager.WIFI_P2P_STATE_DISABLED
+                    )
+                    if (state != WifiP2pManager.WIFI_P2P_STATE_ENABLED) {
+                        emitError("CONNECTION_FAILED", "Wi-Fi Direct is disabled on this device.")
+                    }
+                }
+                WifiP2pManager.WIFI_P2P_PEERS_CHANGED_ACTION -> {
+                    val mgr = wifiP2pManager ?: return
+                    val ch = p2pChannel ?: return
+                    if (!hasSyncPermissions()) return
+                    mgr.requestPeers(ch) { peers: WifiP2pDeviceList ->
+                        for (dev in peers.deviceList) {
+                            val existing = discoveredPeers[dev.deviceAddress]
+                            discoveredPeers[dev.deviceAddress] = PeerMetadata(
+                                deviceAddress = dev.deviceAddress,
+                                deviceName = dev.deviceName ?: existing?.deviceName ?: "Android Device",
+                                sessionId = existing?.sessionId,
+                                role = existing?.role ?: "peer",
+                                p2pStatus = dev.status
+                            )
+                        }
+                        emitPeersSnapshot()
+                    }
+                }
+                WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION -> {
+                    val mgr = wifiP2pManager ?: return
+                    val ch = p2pChannel ?: return
+                    mgr.requestConnectionInfo(ch) { info: WifiP2pInfo? ->
+                        if (info == null) return@requestConnectionInfo
+                        handleP2pConnectionChanged(info)
+                    }
+                }
+            }
+        }
+    }
+
+    fun hasSyncPermissions(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.NEARBY_WIFI_DEVICES
+            ) == PackageManager.PERMISSION_GRANTED
+        } else {
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.ACCESS_FINE_LOCATION
+            ) == PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    fun requiredPermissions(): Array<String> {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            arrayOf(Manifest.permission.NEARBY_WIFI_DEVICES)
+        } else {
+            arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
+        }
+    }
+
+    private fun ensureP2pInitialized(): Boolean {
+        val mgr = wifiP2pManager ?: return false
+        if (p2pChannel == null) {
+            p2pChannel = mgr.initialize(context, Looper.getMainLooper()) {
+                emitError("STREAM_INTERRUPTED", "Wi-Fi Direct channel disconnected")
+            }
+        }
+        if (!receiverRegistered) {
+            val filter = IntentFilter().apply {
+                addAction(WifiP2pManager.WIFI_P2P_STATE_CHANGED_ACTION)
+                addAction(WifiP2pManager.WIFI_P2P_PEERS_CHANGED_ACTION)
+                addAction(WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION)
+                addAction(WifiP2pManager.WIFI_P2P_THIS_DEVICE_CHANGED_ACTION)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.registerReceiver(p2pReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                context.registerReceiver(p2pReceiver, filter)
+            }
+            receiverRegistered = true
+        }
+        return p2pChannel != null
+    }
+
+    @SuppressLint("MissingPermission")
+    fun startHostSession(sessionId: String, deviceName: String): Boolean {
+        if (!hasSyncPermissions() || !ensureP2pInitialized()) {
+            emitError("CONNECTION_FAILED", "Wi-Fi Direct permission or hardware unavailable")
+            return false
+        }
+        stopAllSessions(notifyRemote = false)
+        this.sessionId = sessionId.ifBlank { UUID.randomUUID().toString() }
+        this.sessionHash = this.sessionId.hashCode()
+        this.localDeviceName = deviceName.ifBlank { Build.MODEL ?: "DesiBeats Host" }
+        role.set(Role.HOST.ordinal)
+        trackGeneration.set(1)
+        udpSequence.set(0)
+
+        startTcpControlServer()
+        startHostAudioBroadcaster()
+
+        val mgr = wifiP2pManager ?: return false
+        val ch = p2pChannel ?: return false
+        mgr.removeGroup(ch, object : WifiP2pManager.ActionListener {
+            override fun onSuccess() = createHostGroupAndService(mgr, ch)
+            override fun onFailure(reason: Int) = createHostGroupAndService(mgr, ch)
+        })
+        nativeAudioEngine.setHostTapEnabled(true)
+        emitSessionChanged("host_active")
+        return true
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun createHostGroupAndService(mgr: WifiP2pManager, ch: WifiP2pManager.Channel) {
+        mgr.createGroup(ch, object : WifiP2pManager.ActionListener {
+            override fun onSuccess() {
+                registerDnsSdService(mgr, ch)
+                discoverPeersAndServices()
+            }
+
+            override fun onFailure(reason: Int) {
+                registerDnsSdService(mgr, ch)
+                discoverPeersAndServices()
+            }
+        })
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun registerDnsSdService(mgr: WifiP2pManager, ch: WifiP2pManager.Channel) {
+        val record = mapOf(
+            "sessionId" to sessionId,
+            "name" to localDeviceName,
+            "role" to if (role.get() == Role.HOST.ordinal) "host" else "receiver",
+            "port" to CONTROL_PORT.toString()
+        )
+        val info = WifiP2pDnsSdServiceInfo.newInstance(SERVICE_INSTANCE, SERVICE_TYPE, record)
+        localServiceInfo = info
+        mgr.clearLocalServices(ch, object : WifiP2pManager.ActionListener {
+            override fun onSuccess() {
+                mgr.addLocalService(ch, info, null)
+            }
+
+            override fun onFailure(reason: Int) {
+                mgr.addLocalService(ch, info, null)
+            }
+        })
+    }
+
+    @SuppressLint("MissingPermission")
+    fun discoverPeersAndServices(): Boolean {
+        if (!hasSyncPermissions() || !ensureP2pInitialized()) {
+            emitError("CONNECTION_FAILED", "Wi-Fi Direct permission missing for discovery")
+            return false
+        }
+        val mgr = wifiP2pManager ?: return false
+        val ch = p2pChannel ?: return false
+
+        mgr.setDnsSdResponseListeners(
+            ch,
+            WifiP2pManager.DnsSdServiceResponseListener { instanceName, _, srcDevice ->
+                if (instanceName.contains("DesiBeats", ignoreCase = true)) {
+                    val existing = discoveredPeers[srcDevice.deviceAddress]
+                    discoveredPeers[srcDevice.deviceAddress] = PeerMetadata(
+                        deviceAddress = srcDevice.deviceAddress,
+                        deviceName = srcDevice.deviceName ?: existing?.deviceName ?: "DesiBeats Peer",
+                        sessionId = existing?.sessionId,
+                        role = existing?.role ?: "host",
+                        p2pStatus = srcDevice.status
+                    )
+                    emitPeersSnapshot()
+                }
+            },
+            WifiP2pManager.DnsSdTxtRecordListener { _, txtRecord, srcDevice ->
+                val sid = txtRecord["sessionId"]
+                val name = txtRecord["name"] ?: srcDevice.deviceName ?: "DesiBeats Device"
+                val peerRole = txtRecord["role"] ?: "host"
+                discoveredPeers[srcDevice.deviceAddress] = PeerMetadata(
+                    deviceAddress = srcDevice.deviceAddress,
+                    deviceName = name,
+                    sessionId = sid,
+                    role = peerRole,
+                    p2pStatus = srcDevice.status
+                )
+                emitPeersSnapshot()
+            }
+        )
+
+        mgr.clearServiceRequests(ch, object : WifiP2pManager.ActionListener {
+            override fun onSuccess() {
+                val req = WifiP2pDnsSdServiceRequest.newInstance()
+                serviceListeners.add(req)
+                mgr.addServiceRequest(ch, req, null)
+                mgr.discoverServices(ch, null)
+            }
+
+            override fun onFailure(reason: Int) {
+                mgr.discoverPeers(ch, null)
+            }
+        })
+        mgr.discoverPeers(ch, null)
+        return true
+    }
+
+    @SuppressLint("MissingPermission")
+    fun sendConnectionRequestToPeer(deviceAddress: String, asHostInvite: Boolean): Boolean {
+        if (!hasSyncPermissions() || !ensureP2pInitialized()) return false
+        val peer = discoveredPeers[deviceAddress]
+        val existingClient = receiversById[deviceAddress]
+        if (asHostInvite && existingClient != null) {
+            val reqId = UUID.randomUUID().toString()
+            pendingOutgoingInvites[reqId] = PendingOutgoingInvite(
+                requestId = reqId,
+                peerId = deviceAddress,
+                deviceName = peer?.deviceName ?: existingClient.deviceName
+            )
+            sendJson(existingClient.writer, JSONObject().apply {
+                put("type", "INVITE")
+                put("requestId", reqId)
+                put("sessionId", sessionId)
+                put("hostName", localDeviceName)
+            })
+            return true
+        }
+
+        val mgr = wifiP2pManager ?: return false
+        val ch = p2pChannel ?: return false
+        pendingTargetConnectAddress = deviceAddress
+        pendingTargetRoleForConnect = if (asHostInvite) Role.HOST else Role.RECEIVER
+        val config = WifiP2pConfig().apply {
+            this.deviceAddress = deviceAddress
+            wps.setup = WpsInfo.PBC
+            groupOwnerIntent = if (asHostInvite) 15 else 0
+        }
+        mgr.connect(ch, config, object : WifiP2pManager.ActionListener {
+            override fun onSuccess() {
+                emitSessionChanged(if (asHostInvite) "inviting" else "connecting")
+            }
+
+            override fun onFailure(reason: Int) {
+                emitError("CONNECTION_FAILED", "Wi-Fi Direct connect failed (code=$reason)")
+            }
+        })
+        return true
+    }
+
+    fun startReceiverStandby(deviceName: String): Boolean {
+        if (!hasSyncPermissions() || !ensureP2pInitialized()) {
+            emitError("CONNECTION_FAILED", "Wi-Fi Direct permission or hardware unavailable")
+            return false
+        }
+        stopAllSessions(notifyRemote = false)
+        this.localDeviceName = deviceName.ifBlank { Build.MODEL ?: "DesiBeats Receiver" }
+        role.set(Role.RECEIVER.ordinal)
+        val mgr = wifiP2pManager ?: return false
+        val ch = p2pChannel ?: return false
+        registerDnsSdService(mgr, ch)
+        discoverPeersAndServices()
+        emitSessionChanged("receiver_discovering")
+        return true
+    }
+
+    fun respondToConnectionRequest(requestId: String, accept: Boolean) {
+        if (role.get() == Role.HOST.ordinal) {
+            val pending = pendingIncomingRequests.remove(requestId) ?: return
+            if (accept) {
+                pending.accepted = true
+                receiversById[pending.peerId] = pending
+                sendJson(pending.writer, JSONObject().apply {
+                    put("type", "JOIN_RESPONSE")
+                    put("requestId", requestId)
+                    put("accepted", true)
+                    put("sessionId", sessionId)
+                    put("hostName", localDeviceName)
+                    put("generation", trackGeneration.get())
+                })
+                lastPlaybackStateJson?.let { snapshot ->
+                    sendJson(pending.writer, JSONObject(snapshot.toString()).apply {
+                        put("type", "SYNC_SNAPSHOT")
+                        put("hostTimestampUs", nowMicros())
+                    })
+                }
+                emitConnectedReceivers()
+            } else {
+                sendJson(pending.writer, JSONObject().apply {
+                    put("type", "JOIN_RESPONSE")
+                    put("requestId", requestId)
+                    put("accepted", false)
+                    put("reason", "Rejected by host")
+                })
+                runCatching { pending.socket.close() }
+            }
+        } else if (role.get() == Role.RECEIVER.ordinal) {
+            val writer = receiverTcpWriter ?: return
+            sendJson(writer, JSONObject().apply {
+                put("type", "INVITE_RESPONSE")
+                put("requestId", requestId)
+                put("accepted", accept)
+                put("deviceName", localDeviceName)
+                put("udpPort", RECEIVER_UDP_PORT)
+            })
+            if (accept) {
+                activateReceiverMediaPipeline()
+            } else {
+                stopAllSessions(notifyRemote = false)
+            }
+        }
+    }
+
+    fun removeReceiver(peerId: String) {
+        val client = receiversById.remove(peerId) ?: return
+        sendJson(client.writer, JSONObject().apply {
+            put("type", "REMOVED")
+            put("sessionId", sessionId)
+        })
+        runCatching { client.socket.close() }
+        emitConnectedReceivers()
+    }
+
+    // -------------------------------------------------------------------------
+    // Party Advanced Features (Local Volume, Speaker L/R, Party Messages, Power)
+    // -------------------------------------------------------------------------
+
+    fun setLocalReceiverVolume(gain: Float) {
+        nativeAudioEngine.setReceiverVolume(gain)
+    }
+
+    fun setSpeakerChannelMode(mode: Int) {
+        nativeAudioEngine.setSpeakerChannelMode(mode)
+    }
+
+    fun setAppInBackground(inBackground: Boolean) {
+        if (inBackground) {
+            stopPeerDiscoveryOnly()
+            if (role.get() == Role.HOST.ordinal && !nativeAudioEngine.isPlaying()) {
+                nativeAudioEngine.setHostTapEnabled(false)
+            }
+        } else if (role.get() == Role.HOST.ordinal && nativeAudioEngine.isPlaying()) {
+            nativeAudioEngine.setHostTapEnabled(true)
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    fun stopPeerDiscoveryOnly() {
+        val mgr = wifiP2pManager ?: return
+        val ch = p2pChannel ?: return
+        if (!hasSyncPermissions()) return
+        runCatching {
+            mgr.stopPeerDiscovery(ch, null)
+            mgr.clearServiceRequests(ch, null)
+        }
+    }
+
+    @Volatile
+    private var joinPinHashToSend: String = ""
+
+    @Volatile
+    private var joinQrTokenToSend: String = ""
+
+    fun setPendingJoinCredentials(pinHash: String?, qrToken: String?) {
+        joinPinHashToSend = pinHash ?: ""
+        joinQrTokenToSend = qrToken ?: ""
+    }
+
+    fun sendPartyMessage(messageMap: Map<String, Any?>, targetDeviceId: String? = null) {
+        val json = JSONObject(messageMap).apply {
+            if (!has("type")) put("type", "PARTY_EVENT")
+            put("sessionId", sessionId)
+            put("senderTimestampUs", nowMicros())
+        }
+        if (role.get() == Role.HOST.ordinal) {
+            if (targetDeviceId != null) {
+                receiversById[targetDeviceId]?.let { client ->
+                    if (client.accepted) sendJson(client.writer, json)
+                }
+            } else {
+                for (client in receiversById.values) {
+                    if (client.accepted) sendJson(client.writer, json)
+                }
+            }
+        } else if (role.get() == Role.RECEIVER.ordinal) {
+            receiverTcpWriter?.let { sendJson(it, json) }
+        }
+    }
+
+    fun triggerResyncSnapshot() {
+        if (role.get() != Role.HOST.ordinal) return
+        val snap = lastPlaybackStateJson ?: return
+        val refreshed = JSONObject(snap.toString()).apply {
+            put("type", "SYNC_SNAPSHOT")
+            put("hostTimestampUs", nowMicros())
+            put("scheduledAtHostUs", nowMicros() + TARGET_JITTER_MS * 1000L)
+        }
+        for (client in receiversById.values) {
+            if (client.accepted) sendJson(client.writer, refreshed)
+        }
+    }
+
+    fun broadcastHostPlaybackCommand(commandMap: Map<String, Any?>) {
+        if (role.get() != Role.HOST.ordinal || !hostRunning.get()) return
+        val cmdType = commandMap["type"] as? String ?: "SYNC_SNAPSHOT"
+        if (cmdType == "NEXT" || cmdType == "PREVIOUS" || cmdType == "SEEK" || cmdType == "TRACK_INFO") {
+            trackGeneration.incrementAndGet()
+            nativeAudioEngine.setHostTapEnabled(false)
+            nativeAudioEngine.setHostTapEnabled(true)
+        }
+        val playing = commandMap["isPlaying"] as? Boolean ?: nativeAudioEngine.isPlaying()
+        // Battery optimization: disable PCM ring tap while paused
+        if (cmdType == "PAUSE" || !playing) {
+            nativeAudioEngine.setHostTapEnabled(false)
+        } else {
+            nativeAudioEngine.setHostTapEnabled(true)
+        }
+        val hostNowUs = nowMicros()
+        val payload = JSONObject().apply {
+            put("type", cmdType)
+            put("sessionId", sessionId)
+            put("generation", trackGeneration.get())
+            put("hostTimestampUs", hostNowUs)
+            put("scheduledAtHostUs", hostNowUs + TARGET_JITTER_MS * 1000L)
+            put("positionMs", (commandMap["positionMs"] as? Number)?.toLong() ?: nativeAudioEngine.getPositionMs())
+            put("durationMs", (commandMap["durationMs"] as? Number)?.toLong() ?: nativeAudioEngine.getDurationMs())
+            put("isPlaying", playing)
+            put("playbackSpeed", (commandMap["playbackSpeed"] as? Number)?.toDouble() ?: 1.0)
+            put("trackId", commandMap["trackId"] as? String ?: "")
+            put("trackTitle", commandMap["trackTitle"] as? String ?: "DesiBeats")
+            put("trackArtist", commandMap["trackArtist"] as? String ?: "")
+        }
+        lastPlaybackStateJson = payload
+        val speed = ((commandMap["playbackSpeed"] as? Number)?.toFloat() ?: 1.0f).coerceIn(0.5f, 2.0f)
+        nativeAudioEngine.setPlaybackSpeed(speed)
+
+        for (client in receiversById.values) {
+            if (client.accepted) {
+                sendJson(client.writer, payload)
+            }
+        }
+    }
+
+    fun stopAllSessions(notifyRemote: Boolean = true) {
+        val prevRole = Role.values().getOrElse(role.get()) { Role.NONE }
+        role.set(Role.NONE.ordinal)
+
+        if (prevRole == Role.HOST && notifyRemote) {
+            val term = JSONObject().apply {
+                put("type", "TERMINATE")
+                put("sessionId", sessionId)
+            }
+            for (c in receiversById.values) {
+                sendJson(c.writer, term)
+            }
+        }
+
+        hostRunning.set(false)
+        receiverRunning.set(false)
+        nativeAudioEngine.setHostTapEnabled(false)
+        if (prevRole == Role.RECEIVER) {
+            nativeAudioEngine.exitReceiverMode()
+        }
+        jitterBuffer.resetAll()
+
+        runCatching { tcpServerSocket?.close() }
+        tcpServerSocket = null
+        runCatching { hostUdpSocket?.close() }
+        hostUdpSocket = null
+        receiversById.values.forEach { runCatching { it.socket.close() } }
+        receiversById.clear()
+        pendingIncomingRequests.clear()
+        pendingOutgoingInvites.clear()
+
+        runCatching { receiverTcpSocket?.close() }
+        receiverTcpSocket = null
+        receiverTcpWriter = null
+        runCatching { receiverUdpSocket?.close() }
+        receiverUdpSocket = null
+        connectedHostAddress = null
+
+        val mgr = wifiP2pManager
+        val ch = p2pChannel
+        if (mgr != null && ch != null) {
+            runCatching {
+                mgr.clearLocalServices(ch, null)
+                mgr.removeGroup(ch, null)
+            }
+        }
+        emitSessionChanged("idle")
+    }
+
+    fun destroy() {
+        stopAllSessions(notifyRemote = true)
+        if (receiverRegistered) {
+            runCatching { context.unregisterReceiver(p2pReceiver) }
+            receiverRegistered = false
+        }
+        p2pChannel = null
+    }
+
+    // -------------------------------------------------------------------------
+    // Host TCP Control Server & UDP Broadcaster
+    // -------------------------------------------------------------------------
+
+    private fun startTcpControlServer() {
+        hostRunning.set(true)
+        tcpAcceptThread = Thread({
+            try {
+                val server = ServerSocket().apply {
+                    reuseAddress = true
+                    bind(InetSocketAddress(CONTROL_PORT))
+                }
+                tcpServerSocket = server
+                while (hostRunning.get()) {
+                    val sock = server.accept()
+                    handleAcceptedPeerSocket(sock)
+                }
+            } catch (e: Throwable) {
+                if (hostRunning.get()) {
+                    emitError("CONNECTION_FAILED", "Host TCP control socket error: ${e.message}")
+                }
+            }
+        }, "DesiBeats-SyncHostTcp").apply { start() }
+    }
+
+    private fun handleAcceptedPeerSocket(socket: Socket) {
+        val peerIp = socket.inetAddress
+        val fallbackId = peerIp.hostAddress ?: UUID.randomUUID().toString()
+        Thread({
+            try {
+                socket.tcpNoDelay = true
+                val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
+                val writer = BufferedWriter(OutputStreamWriter(socket.getOutputStream()))
+
+                while (hostRunning.get() && !socket.isClosed) {
+                    val line = reader.readLine() ?: break
+                    val msg = runCatching { JSONObject(line) }.getOrNull() ?: continue
+                    val type = msg.optString("type")
+                    when (type) {
+                        "JOIN_REQUEST" -> {
+                            val reqId = msg.optString("requestId", UUID.randomUUID().toString())
+                            val peerId = msg.optString("deviceId", fallbackId)
+                            val peerName = msg.optString("deviceName", "Receiver")
+                            val udpPort = msg.optInt("udpPort", RECEIVER_UDP_PORT)
+                            val client = ConnectedReceiverClient(
+                                peerId = peerId,
+                                deviceName = peerName,
+                                socket = socket,
+                                writer = writer,
+                                udpAddress = peerIp,
+                                udpPort = udpPort,
+                                accepted = false
+                            )
+                            pendingIncomingRequests[reqId] = client
+                            emitEvent("incoming_join_request", mapOf(
+                                "requestId" to reqId,
+                                "deviceId" to peerId,
+                                "deviceName" to peerName,
+                                "sessionId" to sessionId,
+                                "pinHash" to msg.optString("pinHash", ""),
+                                "qrToken" to msg.optString("qrToken", "")
+                            ))
+                        }
+                        "INVITE_RESPONSE" -> {
+                            val reqId = msg.optString("requestId")
+                            val accepted = msg.optBoolean("accepted", false)
+                            val peerName = msg.optString("deviceName", "Receiver")
+                            val udpPort = msg.optInt("udpPort", RECEIVER_UDP_PORT)
+                            pendingOutgoingInvites.remove(reqId)
+                            if (accepted) {
+                                val client = ConnectedReceiverClient(
+                                    peerId = fallbackId,
+                                    deviceName = peerName,
+                                    socket = socket,
+                                    writer = writer,
+                                    udpAddress = peerIp,
+                                    udpPort = udpPort,
+                                    accepted = true
+                                )
+                                receiversById[fallbackId] = client
+                                lastPlaybackStateJson?.let { snap ->
+                                    sendJson(writer, JSONObject(snap.toString()).apply {
+                                        put("type", "SYNC_SNAPSHOT")
+                                        put("hostTimestampUs", nowMicros())
+                                    })
+                                }
+                                emitConnectedReceivers()
+                                emitEvent("invite_response", mapOf(
+                                    "requestId" to reqId,
+                                    "deviceId" to fallbackId,
+                                    "deviceName" to peerName,
+                                    "accepted" to true
+                                ))
+                            } else {
+                                emitEvent("invite_response", mapOf(
+                                    "requestId" to reqId,
+                                    "deviceId" to fallbackId,
+                                    "deviceName" to peerName,
+                                    "accepted" to false
+                                ))
+                                runCatching { socket.close() }
+                                break
+                            }
+                        }
+                        "CLOCK_PING" -> {
+                            val rxUs = nowMicros()
+                            val clientTxUs = msg.optLong("clientTxUs", 0L)
+                            sendJson(writer, JSONObject().apply {
+                                put("type", "CLOCK_PONG")
+                                put("clientTxUs", clientTxUs)
+                                put("serverRxUs", rxUs)
+                                put("serverTxUs", nowMicros())
+                                put("positionMs", nativeAudioEngine.getPositionMs())
+                                put("isPlaying", nativeAudioEngine.isPlaying())
+                            })
+                            val peerKey = msg.optString("deviceId", fallbackId)
+                            (receiversById[peerKey] ?: receiversById[fallbackId])?.lastSeenMs =
+                                System.currentTimeMillis()
+                            if (msg.has("rttMs")) {
+                                emitEvent("receiver_quality_report", mapOf(
+                                    "deviceId" to peerKey,
+                                    "rttMs" to msg.optInt("rttMs", 0),
+                                    "packetLossPercent" to msg.optDouble("packetLossPercent", 0.0),
+                                    "jitterBufferMs" to msg.optInt("jitterBufferMs", 0),
+                                    "driftMs" to msg.optInt("driftMs", 0)
+                                ))
+                            }
+                        }
+                        else -> {
+                            if (type.startsWith("PARTY_") || type == "HOST_TRANSFER") {
+                                val relayMap = mutableMapOf<String, Any?>()
+                                val keys = msg.keys()
+                                while (keys.hasNext()) {
+                                    val k = keys.next()
+                                    relayMap[k] = msg.opt(k)
+                                }
+                                relayMap["senderPeerId"] = msg.optString("senderDeviceId", fallbackId)
+                                emitEvent("party_message", relayMap)
+                            }
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+            } finally {
+                val removed = receiversById.remove(fallbackId)
+                if (removed != null) {
+                    emitConnectedReceivers()
+                    emitError("DEVICE_DISCONNECTED", "${removed.deviceName} disconnected")
+                }
+                runCatching { socket.close() }
+            }
+        }, "DesiBeats-HostPeer-$fallbackId").start()
+    }
+
+    private fun startHostAudioBroadcaster() {
+        hostAudioThread = Thread({
+            val sock = DatagramSocket()
+            hostUdpSocket = sock
+            val chunkFrames = 960 // 20ms @ 48 kHz
+            val pcmBuf = ShortArray(chunkFrames * 2)
+            val posOut = LongArray(1)
+            val packetBytes = ByteArray(AudioSyncPacketCodec.HEADER_BYTES + chunkFrames)
+            val adpcmState = AudioSyncPacketCodec.AdpcmEncoderState()
+            var lastGen = -1
+
+            while (hostRunning.get()) {
+                try {
+                    val activeReceivers = receiversById.values.filter { it.accepted }
+                    if (activeReceivers.isEmpty() || !nativeAudioEngine.isPlaying()) {
+                        Thread.sleep(10)
+                        continue
+                    }
+
+                    val readFrames = nativeAudioEngine.readHostTapPcm16(pcmBuf, chunkFrames, posOut)
+                    if (readFrames <= 0) {
+                        Thread.sleep(4)
+                        continue
+                    }
+
+                    val gen = trackGeneration.get()
+                    if (gen != lastGen) {
+                        adpcmState.reset()
+                        lastGen = gen
+                    }
+                    val seq = udpSequence.getAndIncrement()
+                    val sr = nativeAudioEngine.getSampleRate()
+                    val len = AudioSyncPacketCodec.encodePacket(
+                        sessionHash = sessionHash,
+                        sequence = seq,
+                        generation = gen,
+                        positionMs = posOut[0],
+                        hostTimestampUs = nowMicros(),
+                        sampleRate = sr,
+                        pcmStereo = pcmBuf,
+                        frameCount = readFrames,
+                        state = adpcmState,
+                        outBuffer = packetBytes
+                    )
+
+                    for (client in activeReceivers) {
+                        val dp = DatagramPacket(packetBytes, len, client.udpAddress, client.udpPort)
+                        sock.send(dp)
+                    }
+                } catch (_: Throwable) {
+                    if (hostRunning.get()) {
+                        Thread.sleep(12)
+                    }
+                }
+            }
+            runCatching { sock.close() }
+        }, "DesiBeats-HostAudioUdp").apply {
+            priority = Thread.MAX_PRIORITY
+            start()
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Receiver Connection, Clock Sync, UDP Jitter Buffer & Drift Correction
+    // -------------------------------------------------------------------------
+
+    private fun handleP2pConnectionChanged(info: WifiP2pInfo) {
+        if (!info.groupFormed) {
+            if (role.get() == Role.RECEIVER.ordinal && receiverRunning.get()) {
+                emitError("HOST_UNAVAILABLE", "Wi-Fi Direct group lost")
+            }
+            return
+        }
+        val goAddr = info.groupOwnerAddress ?: return
+        if (role.get() == Role.RECEIVER.ordinal && !info.isGroupOwner) {
+            connectedHostAddress = goAddr
+            if (!receiverRunning.get()) {
+                connectReceiverTcp(goAddr, sendJoinRequest = true, attempt = 0)
+            }
+        }
+    }
+
+    private fun connectReceiverTcp(
+        hostAddr: InetAddress,
+        sendJoinRequest: Boolean,
+        attempt: Int
+    ) {
+        receiverRunning.set(true)
+        receiverControlThread = Thread({
+            var intentionalStop = false
+            try {
+                val sock = Socket()
+                sock.connect(InetSocketAddress(hostAddr, CONTROL_PORT), 4000)
+                sock.tcpNoDelay = true
+                receiverTcpSocket = sock
+                val writer = BufferedWriter(OutputStreamWriter(sock.getOutputStream()))
+                val reader = BufferedReader(InputStreamReader(sock.getInputStream()))
+                receiverTcpWriter = writer
+
+                if (sendJoinRequest) {
+                    val reqId = UUID.randomUUID().toString()
+                    sendJson(writer, JSONObject().apply {
+                        put("type", "JOIN_REQUEST")
+                        put("requestId", reqId)
+                        put("deviceId", localDeviceName)
+                        put("deviceName", localDeviceName)
+                        put("udpPort", RECEIVER_UDP_PORT)
+                        if (joinPinHashToSend.isNotEmpty()) put("pinHash", joinPinHashToSend)
+                        if (joinQrTokenToSend.isNotEmpty()) put("qrToken", joinQrTokenToSend)
+                    })
+                    emitSessionChanged("awaiting_host_approval")
+                }
+
+                startReceiverClockSyncLoop(writer)
+
+                while (receiverRunning.get() && !sock.isClosed) {
+                    val line = reader.readLine() ?: break
+                    val msg = runCatching { JSONObject(line) }.getOrNull() ?: continue
+                    val type = msg.optString("type")
+                    when (type) {
+                        "JOIN_RESPONSE" -> {
+                            val accepted = msg.optBoolean("accepted", false)
+                            if (accepted) {
+                                sessionId = msg.optString("sessionId", sessionId)
+                                sessionHash = sessionId.hashCode()
+                                trackGeneration.set(msg.optInt("generation", 1))
+                                activateReceiverMediaPipeline()
+                                emitSessionChanged("receiver_connected")
+                            } else {
+                                intentionalStop = true
+                                emitError("CONNECTION_FAILED", msg.optString("reason", "Host rejected connection"))
+                                stopAllSessions(notifyRemote = false)
+                                break
+                            }
+                        }
+                        "INVITE" -> {
+                            emitEvent("incoming_host_invite", mapOf(
+                                "requestId" to msg.optString("requestId"),
+                                "sessionId" to msg.optString("sessionId"),
+                                "hostName" to msg.optString("hostName", "Host")
+                            ))
+                        }
+                        "CLOCK_PONG" -> {
+                            val t4 = nowMicros()
+                            val t1 = msg.optLong("clientTxUs", 0L)
+                            val t2 = msg.optLong("serverRxUs", 0L)
+                            val t3 = msg.optLong("serverTxUs", 0L)
+                            if (t1 > 0L && t2 > 0L && t3 >= t2 && t4 >= t1) {
+                                val rtt = (t4 - t1) - (t3 - t2)
+                                val offset = ((t2 - t1) + (t3 - t4)) / 2L
+                                lastRttMs.set((rtt / 1000L).coerceAtLeast(1L))
+                                if (rtt < bestRttUs.get() || bestRttUs.get() == Long.MAX_VALUE) {
+                                    bestRttUs.set(rtt)
+                                    clockOffsetUs.set(offset)
+                                } else {
+                                    // Gentle EMA blend to absorb small oscillator drift
+                                    val cur = clockOffsetUs.get()
+                                    clockOffsetUs.set((cur * 4L + offset) / 5L)
+                                }
+                            }
+                        }
+                        "PLAY", "RESUME", "PAUSE", "NEXT", "PREVIOUS", "SEEK", "SET_SPEED", "TRACK_INFO", "SYNC_SNAPSHOT" -> {
+                            handleHostSyncCommand(msg)
+                        }
+                        "REMOVED", "TERMINATE" -> {
+                            intentionalStop = true
+                            emitError("HOST_UNAVAILABLE", if (type == "REMOVED") "Removed by host" else "Host ended session")
+                            stopAllSessions(notifyRemote = false)
+                            break
+                        }
+                        else -> {
+                            if (type.startsWith("PARTY_") || type == "HOST_TRANSFER") {
+                                val relayMap = mutableMapOf<String, Any?>()
+                                val keys = msg.keys()
+                                while (keys.hasNext()) {
+                                    val k = keys.next()
+                                    relayMap[k] = msg.opt(k)
+                                }
+                                emitEvent("party_message", relayMap)
+                            }
+                        }
+                    }
+                }
+            } catch (e: Throwable) {
+                if (!intentionalStop && receiverRunning.get() && attempt < 3) {
+                    val backoff = when (attempt) {
+                        0 -> 800L
+                        1 -> 1600L
+                        else -> 3000L
+                    }
+                    mainHandler.postDelayed({
+                        if (role.get() == Role.RECEIVER.ordinal) {
+                            connectReceiverTcp(hostAddr, sendJoinRequest = true, attempt = attempt + 1)
+                        }
+                    }, backoff)
+                    return@Thread
+                }
+                if (!intentionalStop && role.get() == Role.RECEIVER.ordinal) {
+                    emitError("HOST_UNAVAILABLE", "Host unreachable: ${e.message}")
+                    stopAllSessions(notifyRemote = false)
+                }
+            }
+        }, "DesiBeats-RecvTcp").apply { start() }
+    }
+
+    private fun activateReceiverMediaPipeline() {
+        stopPeerDiscoveryOnly() // Battery saving: stop scanning once connected to Host
+        nativeAudioEngine.enterReceiverMode(syncedPlaying.get())
+        startReceiverUdpAndFeederThreads()
+    }
+
+    private fun handleHostSyncCommand(msg: JSONObject) {
+        val type = msg.optString("type")
+        val gen = msg.optInt("generation", trackGeneration.get())
+        val posMs = msg.optLong("positionMs", 0L)
+        val durMs = msg.optLong("durationMs", 0L)
+        val playing = msg.optBoolean("isPlaying", false)
+        val speed = msg.optDouble("playbackSpeed", 1.0).toFloat().coerceIn(0.5f, 2.0f)
+        val hostTsUs = msg.optLong("hostTimestampUs", nowMicros() + clockOffsetUs.get())
+        val scheduledUs = msg.optLong("scheduledAtHostUs", hostTsUs)
+
+        syncedSpeedBits.set(java.lang.Float.floatToRawIntBits(speed))
+        hostTimelinePosMs.set(posMs)
+        hostTimelineStampUs.set(hostTsUs)
+
+        if (gen != trackGeneration.get() || type == "SEEK" || type == "NEXT" || type == "PREVIOUS") {
+            trackGeneration.set(gen)
+            jitterBuffer.resetForGeneration(gen)
+            nativeAudioEngine.resetReceiverBuffer(posMs)
+            scheduledStartHostUs.set(scheduledUs)
+        }
+
+        val prevPlaying = syncedPlaying.getAndSet(playing)
+        if (playing) {
+            if (!prevPlaying) {
+                scheduledStartHostUs.set(scheduledUs)
+            }
+            nativeAudioEngine.enterReceiverMode(true)
+        } else {
+            nativeAudioEngine.pause()
+        }
+
+        emitEvent("receiver_sync_state", mapOf(
+            "type" to type,
+            "generation" to gen,
+            "positionMs" to posMs,
+            "durationMs" to durMs,
+            "isPlaying" to playing,
+            "playbackSpeed" to speed.toDouble(),
+            "trackId" to msg.optString("trackId"),
+            "trackTitle" to msg.optString("trackTitle"),
+            "trackArtist" to msg.optString("trackArtist"),
+            "rttMs" to lastRttMs.get(),
+            "clockOffsetMs" to (clockOffsetUs.get() / 1000.0),
+            "driftMs" to lastDriftMs.get(),
+            "packetLossPercent" to jitterBuffer.packetLossPercent(),
+            "resyncCount" to resyncCount.get()
+        ))
+    }
+
+    private fun startReceiverClockSyncLoop(writer: BufferedWriter) {
+        clockSyncThread = Thread({
+            var round = 0
+            while (receiverRunning.get() && receiverTcpSocket?.isClosed == false) {
+                sendJson(writer, JSONObject().apply {
+                    put("type", "CLOCK_PING")
+                    put("deviceId", localDeviceName)
+                    put("clientTxUs", nowMicros())
+                    put("rttMs", lastRttMs.get())
+                    put("packetLossPercent", jitterBuffer.packetLossPercent())
+                    put("jitterBufferMs", nativeAudioEngine.getReceiverBufferedMs())
+                    put("driftMs", lastDriftMs.get())
+                })
+                // Adaptive battery interval: 150ms warmup -> 2s playing -> 5s paused keepalive
+                val sleepMs = when {
+                    round++ < 4 -> 150L
+                    syncedPlaying.get() -> 2000L
+                    else -> 5000L
+                }
+                Thread.sleep(sleepMs)
+            }
+        }, "DesiBeats-ClockSync").apply { start() }
+    }
+
+    private fun startReceiverUdpAndFeederThreads() {
+        if (receiverUdpSocket != null) return
+        receiverUdpThread = Thread({
+            try {
+                val sock = DatagramSocket(null).apply {
+                    reuseAddress = true
+                    bind(InetSocketAddress(RECEIVER_UDP_PORT))
+                }
+                receiverUdpSocket = sock
+                val buf = ByteArray(2048)
+                val dp = DatagramPacket(buf, buf.size)
+                while (receiverRunning.get() && !sock.isClosed) {
+                    sock.receive(dp)
+                    val decoded = AudioSyncPacketCodec.decodePacket(dp.data, dp.length, sessionHash)
+                    if (decoded == null) {
+                        if (decodeErrorCount.incrementAndGet() % 25 == 1) {
+                            emitError("DECODE_ERROR", "Malformed or corrupted UDP audio packet dropped")
+                        }
+                        continue
+                    }
+                    jitterBuffer.offer(decoded)
+                }
+            } catch (_: Throwable) {
+            }
+        }, "DesiBeats-RecvUdp").apply {
+            priority = Thread.MAX_PRIORITY
+            start()
+        }
+
+        receiverFeederThread = Thread({
+            var diagCounter = 0
+            while (receiverRunning.get()) {
+                try {
+                    if (!syncedPlaying.get()) {
+                        Thread.sleep(10)
+                        continue
+                    }
+
+                    // Respect scheduled start timestamp during initial burst stabilization
+                    val schedUs = scheduledStartHostUs.get()
+                    val estHostNowUs = nowMicros() + clockOffsetUs.get()
+                    if (schedUs > estHostNowUs && (schedUs - estHostNowUs) < 250_000L) {
+                        val waitMs = ((schedUs - estHostNowUs) / 1000L).coerceIn(1L, 30L)
+                        Thread.sleep(waitMs)
+                        continue
+                    }
+
+                    val polled = jitterBuffer.pollNextOrConceal(TARGET_JITTER_PACKETS)
+                    if (polled == null) {
+                        Thread.sleep(4)
+                        continue
+                    }
+                    val pkt = polled.packet
+                    nativeAudioEngine.pushReceiverPcm16(
+                        pcm = pkt.pcmInterleaved,
+                        frameCount = pkt.frameCount,
+                        srcSampleRate = pkt.sampleRate,
+                        positionMs = pkt.positionMs
+                    )
+
+                    // 3-tier automatic drift correction against Host's timestamp
+                    val actualRecvPosMs = nativeAudioEngine.getPositionMs()
+                    val expectedHostPosMs = pkt.positionMs +
+                        ((estHostNowUs - pkt.hostTimestampUs) / 1000L)
+                    val driftMs = (actualRecvPosMs - expectedHostPosMs).toInt()
+                    lastDriftMs.set(driftMs)
+
+                    val absDrift = abs(driftMs)
+                    when {
+                        absDrift <= 8 -> {
+                            nativeAudioEngine.setDriftCorrectionRatio(1.0f)
+                        }
+                        absDrift <= 120 -> {
+                            val ratio = (1.0f - driftMs * 0.0004f).coerceIn(0.975f, 1.025f)
+                            nativeAudioEngine.setDriftCorrectionRatio(ratio)
+                        }
+                        else -> {
+                            resyncCount.incrementAndGet()
+                            nativeAudioEngine.resetReceiverBuffer(expectedHostPosMs.coerceAtLeast(0L))
+                            nativeAudioEngine.setDriftCorrectionRatio(1.0f)
+                        }
+                    }
+
+                    if (++diagCounter % 20 == 0) {
+                        val loss = jitterBuffer.packetLossPercent()
+                        if (loss > 10.0) {
+                            emitError("PACKET_LOSS", "High Wi-Fi Direct packet loss: ${"%.1f".format(loss)}%")
+                        }
+                        emitEvent("sync_diagnostics", mapOf(
+                            "rttMs" to lastRttMs.get(),
+                            "clockOffsetMs" to (clockOffsetUs.get() / 1000.0),
+                            "driftMs" to driftMs,
+                            "jitterBufferMs" to (nativeAudioEngine.getReceiverBufferedMs()),
+                            "packetLossPercent" to loss,
+                            "resyncCount" to resyncCount.get()
+                        ))
+                    }
+                } catch (_: Throwable) {
+                    Thread.sleep(8)
+                }
+            }
+        }, "DesiBeats-RecvFeeder").apply {
+            priority = Thread.MAX_PRIORITY
+            start()
+        }
+    }
+
+    private fun nowMicros(): Long = System.nanoTime() / 1000L
+
+    private fun sendJson(writer: BufferedWriter, json: JSONObject) {
+        synchronized(writer) {
+            runCatching {
+                writer.write(json.toString())
+                writer.newLine()
+                writer.flush()
+            }
+        }
+    }
+
+    private fun emitPeersSnapshot() {
+        val list = discoveredPeers.values.map {
+            mapOf(
+                "deviceId" to it.deviceAddress,
+                "deviceName" to it.deviceName,
+                "sessionId" to it.sessionId,
+                "role" to it.role,
+                "status" to it.p2pStatus
+            )
+        }
+        emitEvent("peers_discovered", mapOf("peers" to list))
+    }
+
+    private fun emitConnectedReceivers() {
+        val list = receiversById.values.filter { it.accepted }.map {
+            mapOf(
+                "deviceId" to it.peerId,
+                "deviceName" to it.deviceName,
+                "udpPort" to it.udpPort
+            )
+        }
+        emitEvent("connected_receivers_changed", mapOf("receivers" to list))
+    }
+
+    private fun emitSessionChanged(state: String) {
+        emitEvent("session_state", mapOf(
+            "state" to state,
+            "sessionId" to sessionId,
+            "role" to when (role.get()) {
+                Role.HOST.ordinal -> "host"
+                Role.RECEIVER.ordinal -> "receiver"
+                else -> "none"
+            }
+        ))
+    }
+
+    private fun emitError(code: String, message: String) {
+        emitEvent("sync_error", mapOf("code" to code, "message" to message))
+    }
+
+    private fun emitEvent(event: String, payload: Map<String, Any?>) {
+        mainHandler.post {
+            onSyncEvent(event, payload)
+        }
+    }
+}

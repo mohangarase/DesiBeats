@@ -90,6 +90,56 @@ class NativeDspPlayerService {
     } catch (_) {}
   }
 
+  Future<void> setPlaybackSpeed(double speed) async {
+    if (!isSupportedPlatform) return;
+    try {
+      await _channel.invokeMethod<void>('setPlaybackSpeed', {
+        'speed': speed.clamp(0.5, 2.0),
+      });
+    } catch (_) {}
+  }
+
+  Future<void> setGaplessEnabled(bool enabled) async {
+    if (!isSupportedPlatform) return;
+    try {
+      await _channel.invokeMethod<void>('setGaplessEnabled', {
+        'enabled': enabled,
+      });
+    } catch (_) {}
+  }
+
+  Future<void> setSleepFadeGain(double gain) async {
+    if (!isSupportedPlatform) return;
+    try {
+      await _channel.invokeMethod<void>('setSleepFadeGain', {
+        'gain': gain.clamp(0.0, 1.0),
+      });
+    } catch (_) {}
+  }
+
+  Future<bool> preloadNext(String uri) async {
+    if (!isSupportedPlatform) return false;
+    try {
+      return await _channel.invokeMethod<bool>('preloadNext', {'uri': uri}) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> crossfadeTo(String uri, {required int crossfadeMs}) async {
+    if (!isSupportedPlatform) return false;
+    try {
+      return await _channel.invokeMethod<bool>('crossfadeTo', {
+            'uri': uri,
+            'crossfadeMs': crossfadeMs,
+          }) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<void> stop() async {
     if (!isSupportedPlatform) return;
     try {

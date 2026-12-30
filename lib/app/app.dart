@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -12,6 +14,7 @@ import '../domain/repositories/auth_repository.dart';
 import '../domain/repositories/library_repository.dart';
 import '../features/shell/main_shell.dart';
 import '../features/splash/splash_screen.dart';
+import '../state/audio_sync_provider.dart';
 import '../state/auth_provider.dart';
 import '../state/dsp_provider.dart';
 import '../state/library_provider.dart';
@@ -74,6 +77,7 @@ class NocturneMusicApp extends StatelessWidget {
             PlayerProvider>(
           create: (ctx) => PlayerProvider(
             nativePlayerService: nativeDspPlayerService,
+            storage: localStorage,
             onTrackStarted: (songId) {
               ctx.read<LibraryProvider>().recordRecentPlay(songId);
             },
@@ -81,8 +85,26 @@ class NocturneMusicApp extends StatelessWidget {
           update: (_, library, settings, player) {
             final p = player!;
             p.setAutoplayEnabled(settings.settings.autoplayQueue);
+            p.setGaplessEnabled(settings.settings.gaplessTransition);
+            p.setCrossfadeDurationSeconds(
+              settings.settings.crossfadeDurationSeconds,
+            );
+            p.setAutoResumeEnabled(settings.settings.autoResumePlayback);
             p.syncSongsFromLibrary(library.songs);
+            if (library.songs.isNotEmpty) {
+              unawaited(p.restoreLastPlaybackSession(library.songs));
+            }
             return p;
+          },
+        ),
+        ChangeNotifierProxyProvider2<LibraryProvider, PlayerProvider,
+            AudioSyncProvider>(
+          create: (_) => AudioSyncProvider(),
+          update: (_, library, player, sync) {
+            final s = sync!;
+            s.attachPlayer(player);
+            s.setLibrarySongsResolver(() => library.songs);
+            return s;
           },
         ),
       ],

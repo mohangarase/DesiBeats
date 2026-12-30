@@ -266,7 +266,7 @@ void main() {
   });
 
   testWidgets(
-      'NowPlayingScreen switches between Album Photo and all 5 live DSP Audio Visualizer styles',
+      'NowPlayingScreen switches between Album Photo and all 8 live DSP Audio Visualizer styles',
       (tester) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1.0;
@@ -347,7 +347,10 @@ void main() {
     await tester.pump(const Duration(milliseconds: 60));
 
     for (final style in AudioVisualizerStyle.values) {
-      await tester.tap(find.byKey(ValueKey('viz_style_${style.name}')));
+      final styleFinder = find.byKey(ValueKey('viz_style_${style.name}'));
+      await tester.ensureVisible(styleFinder);
+      await tester.pump();
+      await tester.tap(styleFinder);
       await tester.pump(const Duration(milliseconds: 60));
     }
 

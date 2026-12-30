@@ -13,8 +13,10 @@ import '../../state/dsp_provider.dart';
 import '../../state/library_provider.dart';
 import '../../state/player_provider.dart';
 import '../equalizer/dsp_studio_screen.dart';
+import '../sync/nearby_party_screen.dart';
 import 'queue_sheet.dart';
 import 'widgets/audio_visualizer_view.dart';
+import 'widgets/sleep_timer_sheet.dart';
 
 class NowPlayingScreen extends StatefulWidget {
   const NowPlayingScreen({super.key});
@@ -479,6 +481,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     IconButton(
+                      visualDensity: VisualDensity.compact,
                       onPressed: () =>
                           showPlaylistPickerSheet(context, liveSong),
                       tooltip: 'Add to playlist',
@@ -489,6 +492,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                     ),
                     IconButton(
                       key: const ValueKey('open_dsp_studio_now_playing'),
+                      visualDensity: VisualDensity.compact,
                       onPressed: () => DspStudioScreen.open(context),
                       tooltip: 'DesiBeats DSP Equalizer',
                       icon: Icon(
@@ -499,6 +503,29 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                       ),
                     ),
                     IconButton(
+                      key: const ValueKey('open_nearby_party_now_playing'),
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => NearbyPartyScreen.open(context),
+                      tooltip: 'Nearby Music Party',
+                      icon: const Icon(
+                        Icons.speaker_group_rounded,
+                        color: AppColors.textSecondary,
+                      ),
+                    ),
+                    IconButton(
+                      key: const ValueKey('open_sleep_timer_now_playing'),
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => showSleepTimerSheet(context),
+                      tooltip: 'Smart Sleep Timer',
+                      icon: Icon(
+                        Icons.bedtime_rounded,
+                        color: player.hasActiveSleepTimer
+                            ? AppColors.accentBright
+                            : AppColors.textSecondary,
+                      ),
+                    ),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
                       onPressed: () => _showSongInfo(context, liveSong),
                       tooltip: 'Track details',
                       icon: const Icon(
@@ -507,6 +534,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                       ),
                     ),
                     IconButton(
+                      visualDensity: VisualDensity.compact,
                       onPressed: () => showQueueSheet(context),
                       tooltip: 'Queue',
                       icon: const Icon(

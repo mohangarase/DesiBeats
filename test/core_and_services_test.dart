@@ -5,6 +5,7 @@ import 'package:velour_music/data/repositories/local_auth_repository.dart';
 import 'package:velour_music/data/repositories/local_library_repository.dart';
 import 'package:velour_music/data/services/local_audio_service.dart';
 import 'package:velour_music/data/services/local_storage_service.dart';
+import 'package:velour_music/domain/entities/app_settings.dart';
 import 'package:velour_music/domain/entities/song.dart';
 import 'package:velour_music/state/library_provider.dart';
 import 'package:velour_music/state/player_provider.dart';
@@ -170,6 +171,132 @@ void main() {
       expect(player.queue.length, 2);
 
       player.dispose();
+    });
+
+    test('handles notification forward/rewind, seek bar, next/previous, and open NowPlaying commands', () async {
+      final player = PlayerProvider();
+      final s1 = _makeLocalSong(id: '1', title: 'Track 1');
+      final s2 = _makeLocalSong(id: '2', title: 'Track 2');
+
+      await player.playQueue([s1, s2], sourceLabel: 'Music');
+      expect(player.position, Duration.zero);
+
+      player.handleBackgroundCommand('forward_10');
+      await Future<void>.delayed(Duration.zero);
+      expect(player.position, const Duration(seconds: 10));
+
+      player.handleBackgroundCommand('rewind_10');
+      await Future<void>.delayed(Duration.zero);
+      expect(player.position, Duration.zero);
+
+      player.handleBackgroundCommand('seek:45000');
+      await Future<void>.delayed(Duration.zero);
+      expect(player.position, const Duration(seconds: 45));
+
+      player.handleBackgroundCommand('pause');
+      await Future<void>.delayed(Duration.zero);
+      expect(player.isPlaying, isFalse);
+
+      player.handleBackgroundCommand('play');
+      await Future<void>.delayed(Duration.zero);
+      expect(player.isPlaying, isTrue);
+
+      player.handleBackgroundCommand('next');
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(player.currentSong?.id, s2.id);
+
+      player.handleBackgroundCommand('previous');
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(player.currentSong?.id, s1.id);
+
+      final beforeSignal = player.openNowPlayingSignal.value;
+      player.handleBackgroundCommand('open_now_playing');
+      expect(player.openNowPlayingSignal.value, beforeSignal + 1);
+
+      player.dispose();
+    });
+
+    test('Smart Sleep Timer fades, extends, cancels, and respects End-of-Track finish', () async {
+      final player = PlayerProvider();
+      final s1 = _makeLocalSong(id: '1', title: 'Track 1');
+      await player.playSong(s1);
+      expect(player.isPlaying, isTrue);
+
+      // Timed countdown with fade out
+      player.startSleepTimer(
+        duration: const Duration(seconds: 4),
+        finishCurrentSong: false,
+        fadeOut: true,
+      );
+      expect(player.hasActiveSleepTimer, isTrue);
+      expect(player.sleepTimerRemaining, const Duration(seconds: 4));
+
+      await Future<void>.delayed(const Duration(milliseconds: 1200));
+      expect(player.sleepTimerFadeGain, lessThan(1.0));
+
+      player.extendSleepTimer(const Duration(minutes: 5));
+      expect(player.sleepTimerRemaining!.inMinutes, greaterThanOrEqualTo(5));
+      expect(player.sleepTimerFadeGain, 1.0);
+
+      player.cancelSleepTimer();
+      expect(player.hasActiveSleepTimer, isFalse);
+      expect(player.sleepTimerRemaining, isNull);
+
+      // Smart finish-current-song pauses cleanly when track hits 0:00
+      player.startSleepTimer(
+        duration: const Duration(seconds: 1),
+        finishCurrentSong: true,
+      );
+      expect(player.hasActiveSleepTimer, isTrue);
+      expect(player.sleepTimerEndOfSong, isTrue);
+      await Future<void>.delayed(const Duration(milliseconds: 1250));
+      // Still playing until current track completes!
+      expect(player.isPlaying, isTrue);
+
+      player.dispose();
+    });
+
+    test('Auto Resume, Gapless, and Crossfade persist and restore exact position & settings', () async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final storage = LocalStorageService(prefs);
+
+      const settings = AppSettings(
+        autoplayQueue: true,
+        gaplessTransition: true,
+        crossfadeDurationSeconds: 6,
+        autoResumePlayback: true,
+      );
+      await storage.saveSettings(settings);
+      final decodedSettings = storage.loadSettings();
+      expect(decodedSettings.crossfadeDurationSeconds, 6);
+      expect(decodedSettings.gaplessTransition, isTrue);
+      expect(decodedSettings.autoResumePlayback, isTrue);
+
+      final s1 = _makeLocalSong(id: 'song_1', title: 'Track 1');
+      final s2 = _makeLocalSong(id: 'song_2', title: 'Track 2');
+
+      final sessionOne = PlayerProvider(storage: storage);
+      sessionOne.setGaplessEnabled(true);
+      sessionOne.setCrossfadeDurationSeconds(6);
+      await sessionOne.playQueue([s1, s2], sourceLabel: 'Favorites');
+      await sessionOne.seekTo(const Duration(seconds: 73));
+      await sessionOne.setPlaybackSpeed(1.25);
+      sessionOne.dispose();
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+
+      // Fresh app start -> restores saved song, queue, playback speed & 01:13 position paused
+      final sessionTwo = PlayerProvider(storage: storage);
+      final restored = await sessionTwo.restoreLastPlaybackSession([s1, s2]);
+      expect(restored, isTrue);
+      expect(sessionTwo.currentSong?.id, 'song_1');
+      expect(sessionTwo.queue.length, 2);
+      expect(sessionTwo.activeSourceLabel, 'Favorites');
+      expect(sessionTwo.position, const Duration(seconds: 73));
+      expect(sessionTwo.playbackSpeed, 1.25);
+      expect(sessionTwo.isPlaying, isFalse);
+
+      sessionTwo.dispose();
     });
   });
 }

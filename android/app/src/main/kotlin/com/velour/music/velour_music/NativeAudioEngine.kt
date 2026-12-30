@@ -33,6 +33,7 @@ class NativeAudioEngine(
     private var pausedByTransientFocus = false
     private var completionNotified = false
     private var tickerRunning = false
+    private var lastGaplessCount = 0
 
     private val focusChangeListener = AudioManager.OnAudioFocusChangeListener { change ->
         when (change) {
@@ -109,6 +110,19 @@ class NativeAudioEngine(
             val completed = nativeIsCompleted(nativeHandle)
             val posMs = nativeGetPositionMs(nativeHandle)
             val durMs = nativeGetDurationMs(nativeHandle)
+            val gapCount = nativeGetGaplessAdvancedCount(nativeHandle)
+
+            if (gapCount != lastGaplessCount) {
+                lastGaplessCount = gapCount
+                onStateEvent(
+                    "gapless_advanced",
+                    mapOf(
+                        "positionMs" to posMs,
+                        "durationMs" to durMs,
+                        "isPlaying" to playing
+                    )
+                )
+            }
 
             if (completed && !completionNotified) {
                 completionNotified = true
@@ -151,15 +165,9 @@ class NativeAudioEngine(
         return nativeGetDspHandle(nativeHandle)
     }
 
-    fun openAndPlay(uriOrPath: String, autoPlay: Boolean): Boolean {
-        if (nativeHandle == 0L || uriOrPath.isBlank()) return false
-        if (autoPlay && !requestAudioFocus()) {
-            return false
-        }
-
-        var pfd: ParcelFileDescriptor? = null
+    private fun openParcelFd(uriOrPath: String): ParcelFileDescriptor? {
         return try {
-            pfd = if (uriOrPath.startsWith("content://")) {
+            if (uriOrPath.startsWith("content://")) {
                 context.contentResolver.openFileDescriptor(Uri.parse(uriOrPath), "r")
             } else {
                 val cleanPath = if (uriOrPath.startsWith("file://")) {
@@ -169,25 +177,85 @@ class NativeAudioEngine(
                 }
                 ParcelFileDescriptor.open(File(cleanPath), ParcelFileDescriptor.MODE_READ_ONLY)
             }
+        } catch (_: Throwable) {
+            null
+        }
+    }
 
-            if (pfd == null) {
-                false
-            } else {
-                completionNotified = false
-                pausedByTransientFocus = false
-                val ok = nativeOpenFd(nativeHandle, pfd.fd, pfd.statSize, autoPlay)
-                if (ok && autoPlay) {
-                    startTicker()
-                }
-                ok
+    fun openAndPlay(uriOrPath: String, autoPlay: Boolean): Boolean {
+        if (nativeHandle == 0L || uriOrPath.isBlank()) return false
+        if (autoPlay && !requestAudioFocus()) {
+            return false
+        }
+
+        val pfd = openParcelFd(uriOrPath) ?: return false
+        return try {
+            completionNotified = false
+            pausedByTransientFocus = false
+            val ok = nativeOpenFd(nativeHandle, pfd.fd, pfd.statSize, autoPlay)
+            if (ok && autoPlay) {
+                startTicker()
             }
+            ok
         } catch (_: Throwable) {
             false
         } finally {
             try {
-                pfd?.close()
+                pfd.close()
             } catch (_: Throwable) {
             }
+        }
+    }
+
+    fun preloadNext(uriOrPath: String): Boolean {
+        if (nativeHandle == 0L) return false
+        if (uriOrPath.isBlank()) {
+            return nativeQueueNextFd(nativeHandle, -1, 0L)
+        }
+        val pfd = openParcelFd(uriOrPath) ?: return false
+        return try {
+            nativeQueueNextFd(nativeHandle, pfd.fd, pfd.statSize)
+        } catch (_: Throwable) {
+            false
+        } finally {
+            try {
+                pfd.close()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    fun crossfadeTo(uriOrPath: String, crossfadeMs: Int): Boolean {
+        if (nativeHandle == 0L || uriOrPath.isBlank()) return false
+        if (!requestAudioFocus()) return false
+        val pfd = openParcelFd(uriOrPath) ?: return false
+        return try {
+            completionNotified = false
+            pausedByTransientFocus = false
+            val ok = nativeCrossfadeToFd(nativeHandle, pfd.fd, pfd.statSize, crossfadeMs)
+            if (ok) {
+                startTicker()
+            }
+            ok
+        } catch (_: Throwable) {
+            false
+        } finally {
+            try {
+                pfd.close()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    fun setGaplessEnabled(enabled: Boolean) {
+        if (nativeHandle != 0L) {
+            nativeSetGaplessEnabled(nativeHandle, enabled)
+        }
+    }
+
+    fun setSleepFadeGain(gain: Float) {
+        if (nativeHandle != 0L) {
+            nativeSetSleepFadeGain(nativeHandle, gain.coerceIn(0.0f, 1.0f))
         }
     }
 
@@ -233,6 +301,79 @@ class NativeAudioEngine(
 
     fun isPlaying(): Boolean =
         nativeHandle != 0L && nativeIsPlaying(nativeHandle)
+
+    fun setPlaybackSpeed(speed: Float) {
+        if (nativeHandle != 0L) {
+            nativeSetPlaybackSpeed(nativeHandle, speed.coerceIn(0.5f, 2.0f))
+        }
+    }
+
+    fun setDriftCorrectionRatio(ratio: Float) {
+        if (nativeHandle != 0L) {
+            nativeSetDriftRatio(nativeHandle, ratio.coerceIn(0.96f, 1.04f))
+        }
+    }
+
+    fun setHostTapEnabled(enabled: Boolean) {
+        if (nativeHandle != 0L) {
+            nativeSetHostTapEnabled(nativeHandle, enabled)
+        }
+    }
+
+    fun readHostTapPcm16(outPcm: ShortArray, maxFrames: Int, outPosMs: LongArray): Int {
+        if (nativeHandle == 0L) return 0
+        return nativeReadHostTapPcm16(nativeHandle, outPcm, maxFrames, outPosMs)
+    }
+
+    fun enterReceiverMode(autoPlay: Boolean): Boolean {
+        if (nativeHandle == 0L) return false
+        if (autoPlay && !requestAudioFocus()) return false
+        stopTicker()
+        completionNotified = false
+        pausedByTransientFocus = false
+        nativeEnterReceiverMode(nativeHandle, autoPlay)
+        return true
+    }
+
+    fun resetReceiverBuffer(positionMs: Long) {
+        if (nativeHandle != 0L) {
+            nativeResetReceiverBuffer(nativeHandle, positionMs)
+        }
+    }
+
+    fun pushReceiverPcm16(
+        pcm: ShortArray,
+        frameCount: Int,
+        srcSampleRate: Int,
+        positionMs: Long
+    ): Int {
+        if (nativeHandle == 0L) return 0
+        return nativePushReceiverPcm16(nativeHandle, pcm, frameCount, srcSampleRate, positionMs)
+    }
+
+    fun exitReceiverMode() {
+        if (nativeHandle != 0L) {
+            nativeExitReceiverMode(nativeHandle)
+        }
+    }
+
+    fun getReceiverBufferedMs(): Int =
+        if (nativeHandle == 0L) 0 else nativeGetReceiverBufferedMs(nativeHandle)
+
+    fun setReceiverVolume(gain: Float) {
+        if (nativeHandle != 0L) {
+            nativeSetReceiverVolume(nativeHandle, gain.coerceIn(0.0f, 1.0f))
+        }
+    }
+
+    fun setSpeakerChannelMode(mode: Int) {
+        if (nativeHandle != 0L) {
+            nativeSetSpeakerChannelMode(nativeHandle, mode.coerceIn(0, 2))
+        }
+    }
+
+    fun getSampleRate(): Int =
+        if (nativeHandle == 0L) 48000 else nativeGetSampleRate(nativeHandle)
 
     fun getEngineDiagnostics(): Map<String, Any?> {
         val sr = if (nativeHandle == 0L) 48000 else nativeGetSampleRate(nativeHandle)
@@ -397,4 +538,36 @@ class NativeAudioEngine(
     private external fun nativeGetSampleRate(handle: Long): Int
     private external fun nativeGetFramesPerBurst(handle: Long): Int
     private external fun nativeGetXRunCount(handle: Long): Int
+    private external fun nativeSetPlaybackSpeed(handle: Long, speed: Float)
+    private external fun nativeSetDriftRatio(handle: Long, ratio: Float)
+    private external fun nativeSetHostTapEnabled(handle: Long, enabled: Boolean)
+    private external fun nativeReadHostTapPcm16(
+        handle: Long,
+        outPcm: ShortArray,
+        maxFrames: Int,
+        outPosMs: LongArray
+    ): Int
+    private external fun nativeEnterReceiverMode(handle: Long, autoPlay: Boolean)
+    private external fun nativeResetReceiverBuffer(handle: Long, positionMs: Long)
+    private external fun nativePushReceiverPcm16(
+        handle: Long,
+        pcm: ShortArray,
+        frameCount: Int,
+        srcSampleRate: Int,
+        positionMs: Long
+    ): Int
+    private external fun nativeExitReceiverMode(handle: Long)
+    private external fun nativeGetReceiverBufferedMs(handle: Long): Int
+    private external fun nativeSetReceiverVolume(handle: Long, gain: Float)
+    private external fun nativeSetSpeakerChannelMode(handle: Long, mode: Int)
+    private external fun nativeSetGaplessEnabled(handle: Long, enabled: Boolean)
+    private external fun nativeSetSleepFadeGain(handle: Long, gain: Float)
+    private external fun nativeQueueNextFd(handle: Long, fd: Int, lengthBytes: Long): Boolean
+    private external fun nativeCrossfadeToFd(
+        handle: Long,
+        fd: Int,
+        lengthBytes: Long,
+        crossfadeMs: Int
+    ): Boolean
+    private external fun nativeGetGaplessAdvancedCount(handle: Long): Int
 }

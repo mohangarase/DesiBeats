@@ -1,10 +1,13 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 
 import '../../core/theme/app_colors.dart';
+import '../../state/player_provider.dart';
 import '../folders/folders_screen.dart';
 import '../home/home_screen.dart';
 import '../library/library_screen.dart';
 import '../player/mini_player.dart';
+import '../player/now_playing_screen.dart';
 import '../search/search_screen.dart';
 
 class MainShell extends StatefulWidget {
@@ -16,6 +19,32 @@ class MainShell extends StatefulWidget {
 
 class _MainShellState extends State<MainShell> {
   int _selectedIndex = 0;
+  PlayerProvider? _player;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final nextPlayer = context.read<PlayerProvider>();
+    if (_player != nextPlayer) {
+      _player?.openNowPlayingSignal.removeListener(_onOpenNowPlayingRequested);
+      _player = nextPlayer;
+      _player!.openNowPlayingSignal.addListener(_onOpenNowPlayingRequested);
+    }
+  }
+
+  @override
+  void dispose() {
+    _player?.openNowPlayingSignal.removeListener(_onOpenNowPlayingRequested);
+    super.dispose();
+  }
+
+  void _onOpenNowPlayingRequested() {
+    if (!mounted) return;
+    if (!(_player?.hasTrack ?? false)) return;
+    if (ModalRoute.of(context)?.isCurrent == true) {
+      NowPlayingScreen.open(context);
+    }
+  }
 
   void _goToTab(int index) {
     setState(() => _selectedIndex = index);

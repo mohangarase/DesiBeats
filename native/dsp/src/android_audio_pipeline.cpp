@@ -122,15 +122,21 @@ struct AAudioApi {
 
 constexpr int32_t kChannels = 2;
 constexpr int32_t kMaxCallbackFrames = 4096;
-constexpr size_t kRingCapacityFloats = 262144;  // ~2.7s stereo @ 48 kHz (power of 2)
+constexpr size_t kRingCapacityFloats = 524288;  // ~5.46s stereo @ 48 kHz per deck (power of 2)
+constexpr size_t kHostTapCapacityFloats = 131072;
 
 class AndroidAudioPipeline {
  public:
   AndroidAudioPipeline()
       : dspEngine_(48000.0, kMaxCallbackFrames),
         ringBuffer_(kRingCapacityFloats),
+        crossfadeRing_(kRingCapacityFloats),
+        hostTapRing_(kHostTapCapacityFloats),
         callbackScratch_(kMaxCallbackFrames * kChannels, 0.0f),
-        openslFloatScratch_(1024 * kChannels, 0.0f) {
+        crossfadeScratch_(kMaxCallbackFrames * kChannels, 0.0f),
+        rateScratch_(kMaxCallbackFrames * 3 * kChannels, 0.0f),
+        openslFloatScratch_(1024 * kChannels, 0.0f),
+        receiverConvScratch_(4096 * kChannels, 0.0f) {
     openslPcmBuffers_[0].assign(1024 * kChannels, 0);
     openslPcmBuffers_[1].assign(1024 * kChannels, 0);
     aaudioLoaded_ = aaudio_.load();
@@ -159,6 +165,10 @@ class AndroidAudioPipeline {
       if (pendingFd_ >= 0) {
         close(pendingFd_);
         pendingFd_ = -1;
+      }
+      if (queuedNextFd_ >= 0) {
+        close(queuedNextFd_);
+        queuedNextFd_ = -1;
       }
     }
     cmdCv_.notify_all();
@@ -191,9 +201,15 @@ class AndroidAudioPipeline {
       if (pendingFd_ >= 0) {
         close(pendingFd_);
       }
+      if (queuedNextFd_ >= 0) {
+        close(queuedNextFd_);
+        queuedNextFd_ = -1;
+      }
       pendingFd_ = dupFd;
       pendingLength_ = resolvedLength;
       cmdLoad_ = true;
+      cmdCrossfadeLoad_ = false;
+      cmdCrossfadeMs_ = 0;
       cmdAutoPlay_ = autoPlay;
       cmdSeekMs_ = -1;
       cmdStop_ = false;
@@ -204,6 +220,88 @@ class AndroidAudioPipeline {
     framesPlayedSinceSeek_.store(0, std::memory_order_release);
     cmdCv_.notify_all();
     return true;
+  }
+
+  bool queueNextFd(int fd, int64_t fileLengthBytes) {
+    if (fd < 0) {
+      std::lock_guard<std::mutex> lock(cmdMutex_);
+      if (queuedNextFd_ >= 0) {
+        close(queuedNextFd_);
+        queuedNextFd_ = -1;
+      }
+      return true;
+    }
+    const int dupFd = dup(fd);
+    if (dupFd < 0) return false;
+    int64_t resolvedLength = fileLengthBytes;
+    if (resolvedLength <= 0) {
+      struct stat st{};
+      if (fstat(dupFd, &st) == 0 && st.st_size > 0) {
+        resolvedLength = static_cast<int64_t>(st.st_size);
+      } else {
+        resolvedLength = 0x7fffffffffffffffLL;
+      }
+    }
+    {
+      std::lock_guard<std::mutex> lock(cmdMutex_);
+      if (queuedNextFd_ >= 0) {
+        close(queuedNextFd_);
+      }
+      queuedNextFd_ = dupFd;
+      queuedNextLength_ = resolvedLength;
+    }
+    return true;
+  }
+
+  bool crossfadeToFd(int fd, int64_t fileLengthBytes, int32_t crossfadeMs) {
+    if (fd < 0) return false;
+    if (crossfadeMs <= 150) {
+      return openFd(fd, fileLengthBytes, true);
+    }
+    const int dupFd = dup(fd);
+    if (dupFd < 0) return false;
+    int64_t resolvedLength = fileLengthBytes;
+    if (resolvedLength <= 0) {
+      struct stat st{};
+      if (fstat(dupFd, &st) == 0 && st.st_size > 0) {
+        resolvedLength = static_cast<int64_t>(st.st_size);
+      } else {
+        resolvedLength = 0x7fffffffffffffffLL;
+      }
+    }
+    {
+      std::lock_guard<std::mutex> lock(cmdMutex_);
+      if (pendingFd_ >= 0) {
+        close(pendingFd_);
+      }
+      if (queuedNextFd_ >= 0) {
+        close(queuedNextFd_);
+        queuedNextFd_ = -1;
+      }
+      pendingFd_ = dupFd;
+      pendingLength_ = resolvedLength;
+      cmdLoad_ = true;
+      cmdCrossfadeLoad_ = true;
+      cmdCrossfadeMs_ = std::clamp(crossfadeMs, 200, 12000);
+      cmdAutoPlay_ = true;
+      cmdSeekMs_ = -1;
+      cmdStop_ = false;
+    }
+    completed_.store(false, std::memory_order_release);
+    cmdCv_.notify_all();
+    return true;
+  }
+
+  void setGaplessEnabled(bool enabled) noexcept {
+    gaplessEnabled_.store(enabled, std::memory_order_release);
+  }
+
+  void setSleepFadeGain(float gain) noexcept {
+    targetSleepGain_.store(std::clamp(gain, 0.0f, 1.0f), std::memory_order_release);
+  }
+
+  int32_t gaplessAdvancedCount() const noexcept {
+    return gaplessAdvancedCount_.load(std::memory_order_acquire);
   }
 
   void play() {
@@ -234,17 +332,190 @@ class AndroidAudioPipeline {
       std::lock_guard<std::mutex> lock(cmdMutex_);
       cmdStop_ = true;
       cmdLoad_ = false;
+      cmdCrossfadeLoad_ = false;
       if (pendingFd_ >= 0) {
         close(pendingFd_);
         pendingFd_ = -1;
       }
+      if (queuedNextFd_ >= 0) {
+        close(queuedNextFd_);
+        queuedNextFd_ = -1;
+      }
     }
+    crossfadeRemainingFrames_.store(0, std::memory_order_release);
+    activeDeckIndex_.store(0, std::memory_order_release);
+    crossfadeRing_.clear();
     completed_.store(false, std::memory_order_release);
     cmdCv_.notify_all();
   }
 
   void setDucking(bool ducked) noexcept {
     targetDuckGain_.store(ducked ? 0.25f : 1.0f, std::memory_order_release);
+  }
+
+  void setPlaybackSpeed(float speed) noexcept {
+    const float clamped = std::clamp(speed, 0.5f, 2.0f);
+    playbackSpeed_.store(clamped, std::memory_order_release);
+  }
+
+  void setDriftCorrectionRatio(float ratio) noexcept {
+    const float clamped = std::clamp(ratio, 0.96f, 1.04f);
+    driftRatio_.store(clamped, std::memory_order_release);
+  }
+
+  void setReceiverVolume(float gain) noexcept {
+    const float clamped = std::clamp(gain, 0.0f, 1.0f);
+    targetReceiverGain_.store(clamped, std::memory_order_release);
+  }
+
+  void setSpeakerChannelMode(int32_t mode) noexcept {
+    const int32_t clamped = std::clamp(mode, 0, 2);
+    speakerChannelMode_.store(clamped, std::memory_order_release);
+  }
+
+  void setHostTapEnabled(bool enabled) noexcept {
+    if (!enabled) {
+      hostTapEnabled_.store(false, std::memory_order_release);
+      hostTapRing_.clear();
+      return;
+    }
+    hostTapRing_.clear();
+    hostTapEnabled_.store(true, std::memory_order_release);
+  }
+
+  int32_t readHostTapPcm16(int16_t* dst, int32_t maxFrames, int64_t* outPosMs) noexcept {
+    if (!dst || maxFrames <= 0 || !hostTapEnabled_.load(std::memory_order_acquire)) {
+      return 0;
+    }
+    const size_t wantedFloats = static_cast<size_t>(maxFrames * kChannels);
+    float tmp[4096 * kChannels];
+    const size_t capped = std::min(wantedFloats, sizeof(tmp) / sizeof(tmp[0]));
+    const size_t gotFloats = hostTapRing_.read(tmp, capped);
+    const int32_t frames = static_cast<int32_t>(gotFloats / kChannels);
+    for (int32_t i = 0; i < frames * kChannels; ++i) {
+      const float s = std::clamp(tmp[i], -1.0f, 1.0f);
+      dst[i] = static_cast<int16_t>(std::lrintf(s * 32767.0f));
+    }
+    if (outPosMs) {
+      *outPosMs = lastTappedPosMs_.load(std::memory_order_acquire);
+    }
+    return frames;
+  }
+
+  void enterReceiverMode(bool autoPlay) {
+    {
+      std::lock_guard<std::mutex> lock(cmdMutex_);
+      cmdStop_ = true;
+      cmdLoad_ = false;
+      cmdCrossfadeLoad_ = false;
+      if (pendingFd_ >= 0) {
+        close(pendingFd_);
+        pendingFd_ = -1;
+      }
+      if (queuedNextFd_ >= 0) {
+        close(queuedNextFd_);
+        queuedNextFd_ = -1;
+      }
+    }
+    crossfadeRemainingFrames_.store(0, std::memory_order_release);
+    activeDeckIndex_.store(0, std::memory_order_release);
+    crossfadeRing_.clear();
+    decoderIdle_.store(false, std::memory_order_release);
+    receiverMode_.store(true, std::memory_order_release);
+    cmdCv_.notify_all();
+    // Wait briefly so decoder thread finishes touching ringBuffer_ before receiver writes
+    for (int i = 0; i < 40 && !decoderIdle_.load(std::memory_order_acquire); ++i) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    ringBuffer_.clear();
+    seekBaseUs_.store(0, std::memory_order_release);
+    framesPlayedSinceSeek_.store(0, std::memory_order_release);
+    completed_.store(false, std::memory_order_release);
+    decoderEof_.store(false, std::memory_order_release);
+    driftRatio_.store(1.0f, std::memory_order_release);
+    playbackSpeed_.store(1.0f, std::memory_order_release);
+    ratePhase_ = 0.0;
+    rateHasPrev_ = false;
+    playing_.store(autoPlay, std::memory_order_release);
+  }
+
+  void resetReceiverBuffer(int64_t positionMs) {
+    if (!receiverMode_.load(std::memory_order_acquire)) return;
+    std::lock_guard<std::mutex> lock(receiverPushMutex_);
+    ringBuffer_.clear();
+    seekBaseUs_.store(std::max<int64_t>(0, positionMs) * 1000LL, std::memory_order_release);
+    framesPlayedSinceSeek_.store(0, std::memory_order_release);
+    ratePhase_ = 0.0;
+    rateHasPrev_ = false;
+  }
+
+  int32_t pushReceiverPcm16(
+      const int16_t* pcm,
+      int32_t frameCount,
+      int32_t srcSampleRate,
+      int64_t positionMs) {
+    if (!pcm || frameCount <= 0 || !receiverMode_.load(std::memory_order_acquire)) {
+      return 0;
+    }
+    std::lock_guard<std::mutex> lock(receiverPushMutex_);
+    if (framesPlayedSinceSeek_.load(std::memory_order_acquire) == 0 &&
+        seekBaseUs_.load(std::memory_order_acquire) == 0 &&
+        positionMs > 0) {
+      seekBaseUs_.store(positionMs * 1000LL, std::memory_order_release);
+    }
+
+    const int32_t dstSr = std::max(8000, outputSampleRate_.load(std::memory_order_acquire));
+    const int32_t safeSrcSr = std::max(8000, srcSampleRate);
+    constexpr float kInv32768 = 1.0f / 32768.0f;
+
+    if (safeSrcSr == dstSr) {
+      const size_t floatsCount = static_cast<size_t>(frameCount * kChannels);
+      if (receiverConvScratch_.size() < floatsCount) {
+        receiverConvScratch_.resize(floatsCount);
+      }
+      for (size_t i = 0; i < floatsCount; ++i) {
+        receiverConvScratch_[i] = static_cast<float>(pcm[i]) * kInv32768;
+      }
+      const size_t written = ringBuffer_.write(receiverConvScratch_.data(), floatsCount);
+      return static_cast<int32_t>(written / kChannels);
+    }
+
+    // Simple linear resample to hardware sample rate when device sample rates differ
+    const double ratio = static_cast<double>(dstSr) / static_cast<double>(safeSrcSr);
+    const int32_t outFrames = std::max(1, static_cast<int32_t>(std::floor(frameCount * ratio)));
+    const size_t outFloats = static_cast<size_t>(outFrames * kChannels);
+    if (receiverConvScratch_.size() < outFloats) {
+      receiverConvScratch_.resize(outFloats);
+    }
+    for (int32_t i = 0; i < outFrames; ++i) {
+      const double srcPos = static_cast<double>(i) / ratio;
+      const int32_t idx0 = std::clamp(static_cast<int32_t>(srcPos), 0, frameCount - 1);
+      const int32_t idx1 = std::min(frameCount - 1, idx0 + 1);
+      const float frac = static_cast<float>(srcPos - idx0);
+      const float l0 = static_cast<float>(pcm[idx0 * 2]) * kInv32768;
+      const float r0 = static_cast<float>(pcm[idx0 * 2 + 1]) * kInv32768;
+      const float l1 = static_cast<float>(pcm[idx1 * 2]) * kInv32768;
+      const float r1 = static_cast<float>(pcm[idx1 * 2 + 1]) * kInv32768;
+      receiverConvScratch_[i * 2] = l0 + (l1 - l0) * frac;
+      receiverConvScratch_[i * 2 + 1] = r0 + (r1 - r0) * frac;
+    }
+    const size_t written = ringBuffer_.write(receiverConvScratch_.data(), outFloats);
+    return static_cast<int32_t>(written / kChannels);
+  }
+
+  void exitReceiverMode() {
+    receiverMode_.store(false, std::memory_order_release);
+    playing_.store(false, std::memory_order_release);
+    driftRatio_.store(1.0f, std::memory_order_release);
+    targetReceiverGain_.store(1.0f, std::memory_order_release);
+    speakerChannelMode_.store(0, std::memory_order_release);
+    ringBuffer_.clear();
+  }
+
+  int32_t receiverBufferedMs() const noexcept {
+    const int32_t sr = std::max(8000, outputSampleRate_.load(std::memory_order_acquire));
+    const size_t frames = ringBuffer_.availableRead() / kChannels;
+    return static_cast<int32_t>((frames * 1000ULL) / static_cast<uint64_t>(sr));
   }
 
   void requestStreamRestart() noexcept {
@@ -302,6 +573,24 @@ class AndroidAudioPipeline {
     static_cast<AndroidAudioPipeline*>(userData)->requestStreamRestart();
   }
 
+  desibeats::LockFreePcmRingBuffer& writeRing() noexcept {
+    return writeDeckIndex_.load(std::memory_order_relaxed) == 0
+               ? ringBuffer_
+               : crossfadeRing_;
+  }
+
+  desibeats::LockFreePcmRingBuffer& readRing() noexcept {
+    return activeDeckIndex_.load(std::memory_order_acquire) == 0
+               ? ringBuffer_
+               : crossfadeRing_;
+  }
+
+  desibeats::LockFreePcmRingBuffer& altReadRing() noexcept {
+    return activeDeckIndex_.load(std::memory_order_acquire) == 0
+               ? crossfadeRing_
+               : ringBuffer_;
+  }
+
   // Real-time audio thread: strictly wait-free, zero allocations, zero locks.
   aaudio_data_callback_result_t onAudioCallback(
       float* outputInterleaved,
@@ -313,26 +602,183 @@ class AndroidAudioPipeline {
     size_t readFloats = 0;
 
     if (playing_.load(std::memory_order_acquire)) {
-      readFloats = ringBuffer_.read(dry, floatsNeeded);
-      if (readFloats < floatsNeeded) {
-        std::memset(dry + readFloats, 0, (floatsNeeded - readFloats) * sizeof(float));
-        if (decoderEof_.load(std::memory_order_acquire) && ringBuffer_.availableRead() == 0) {
-          playing_.store(false, std::memory_order_release);
-          completed_.store(true, std::memory_order_release);
+      auto& mainRing = readRing();
+      const double rate = std::clamp(
+          static_cast<double>(playbackSpeed_.load(std::memory_order_relaxed)) *
+              (receiverMode_.load(std::memory_order_acquire)
+                   ? static_cast<double>(driftRatio_.load(std::memory_order_relaxed))
+                   : 1.0),
+          0.5,
+          2.2);
+
+      if (std::abs(rate - 1.0) < 0.0005) {
+        readFloats = mainRing.read(dry, floatsNeeded);
+        if (readFloats < floatsNeeded) {
+          std::memset(dry + readFloats, 0, (floatsNeeded - readFloats) * sizeof(float));
+          if (!receiverMode_.load(std::memory_order_acquire) &&
+              decoderEof_.load(std::memory_order_acquire) &&
+              mainRing.availableRead() == 0 &&
+              crossfadeRemainingFrames_.load(std::memory_order_acquire) <= 0) {
+            playing_.store(false, std::memory_order_release);
+            completed_.store(true, std::memory_order_release);
+          }
+        }
+        const uint64_t framesAdvanced = static_cast<uint64_t>(readFloats / kChannels);
+        framesPlayedSinceSeek_.fetch_add(framesAdvanced, std::memory_order_relaxed);
+      } else {
+        // Wait-free variable-speed & drift-correction fractional resampler
+        const double maxPos = ratePhase_ + static_cast<double>(safeFrames - 1) * rate;
+        const int32_t neededSrcFrames = std::clamp(
+            static_cast<int32_t>(std::floor(maxPos)) + 2,
+            1,
+            kMaxCallbackFrames * 3);
+        const size_t wantedSrcFloats = static_cast<size_t>(neededSrcFrames * kChannels);
+        const size_t gotSrcFloats = mainRing.read(rateScratch_.data(), wantedSrcFloats);
+        const int32_t gotFrames = static_cast<int32_t>(gotSrcFloats / kChannels);
+
+        if (gotFrames > 0) {
+          if (!rateHasPrev_) {
+            ratePrevL_ = rateScratch_[0];
+            ratePrevR_ = rateScratch_[1];
+            rateHasPrev_ = true;
+          }
+          for (int32_t i = 0; i < safeFrames; ++i) {
+            const double p = ratePhase_ + static_cast<double>(i) * rate;
+            int32_t idx0 = static_cast<int32_t>(std::floor(p));
+            const float frac = static_cast<float>(p - idx0);
+            float l0 = 0.0f;
+            float r0 = 0.0f;
+            float l1 = 0.0f;
+            float r1 = 0.0f;
+            if (idx0 < 0) {
+              l0 = ratePrevL_;
+              r0 = ratePrevR_;
+            } else if (idx0 < gotFrames) {
+              l0 = rateScratch_[idx0 * 2];
+              r0 = rateScratch_[idx0 * 2 + 1];
+            }
+            const int32_t idx1 = idx0 + 1;
+            if (idx1 < 0) {
+              l1 = ratePrevL_;
+              r1 = ratePrevR_;
+            } else if (idx1 < gotFrames) {
+              l1 = rateScratch_[idx1 * 2];
+              r1 = rateScratch_[idx1 * 2 + 1];
+            } else {
+              l1 = l0;
+              r1 = r0;
+            }
+            dry[i * 2] = l0 + (l1 - l0) * frac;
+            dry[i * 2 + 1] = r0 + (r1 - r0) * frac;
+          }
+          const double nextPhase =
+              ratePhase_ + static_cast<double>(safeFrames) * rate - static_cast<double>(gotFrames);
+          ratePhase_ = std::clamp(nextPhase, -1.0, 1.0);
+          ratePrevL_ = rateScratch_[(gotFrames - 1) * 2];
+          ratePrevR_ = rateScratch_[(gotFrames - 1) * 2 + 1];
+          framesPlayedSinceSeek_.fetch_add(static_cast<uint64_t>(gotFrames), std::memory_order_relaxed);
+          readFloats = floatsNeeded;
+        } else {
+          std::memset(dry, 0, floatsNeeded * sizeof(float));
+          if (!receiverMode_.load(std::memory_order_acquire) &&
+              decoderEof_.load(std::memory_order_acquire) &&
+              mainRing.availableRead() == 0 &&
+              crossfadeRemainingFrames_.load(std::memory_order_acquire) <= 0) {
+            playing_.store(false, std::memory_order_release);
+            completed_.store(true, std::memory_order_release);
+          }
         }
       }
-      const uint64_t framesAdvanced = static_cast<uint64_t>(readFloats / kChannels);
-      framesPlayedSinceSeek_.fetch_add(framesAdvanced, std::memory_order_relaxed);
+
+      // Equal-Power Dual-Deck Crossfade Mixing (Song A outgoing altReadRing -> Song B incoming mainRing)
+      const int64_t xfRem = crossfadeRemainingFrames_.load(std::memory_order_acquire);
+      if (xfRem > 0 && crossfadeTotalFrames_ > 0) {
+        auto& outgoingRing = altReadRing();
+        float* xfOut = crossfadeScratch_.data();
+        const size_t gotOut = outgoingRing.read(xfOut, floatsNeeded);
+        if (gotOut < floatsNeeded) {
+          std::memset(xfOut + gotOut, 0, (floatsNeeded - gotOut) * sizeof(float));
+        }
+        constexpr double kHalfPi = 1.5707963267948966;
+        const int64_t total = crossfadeTotalFrames_;
+        int64_t rem = xfRem;
+        for (int32_t f = 0; f < safeFrames; ++f) {
+          const double prog = rem > 0
+              ? std::clamp(1.0 - static_cast<double>(rem) / static_cast<double>(total), 0.0, 1.0)
+              : 1.0;
+          const float gainIn = static_cast<float>(std::sin(prog * kHalfPi));
+          const float gainOut = static_cast<float>(std::cos(prog * kHalfPi));
+          dry[f * 2] = dry[f * 2] * gainIn + xfOut[f * 2] * gainOut;
+          dry[f * 2 + 1] = dry[f * 2 + 1] * gainIn + xfOut[f * 2 + 1] * gainOut;
+          if (rem > 0) --rem;
+        }
+        if (gotOut == 0 || rem <= 0) {
+          crossfadeRemainingFrames_.store(0, std::memory_order_release);
+        } else {
+          crossfadeRemainingFrames_.store(rem, std::memory_order_release);
+        }
+      }
+
+      // Gapless seamless boundary tracking: resets position & bumps notification counter cleanly
+      if (gaplessPendingBoundaryFrames_.load(std::memory_order_acquire) > 0) {
+        const uint64_t adv = static_cast<uint64_t>(readFloats / kChannels);
+        const int64_t prevRem = gaplessPendingBoundaryFrames_.fetch_sub(
+            static_cast<int64_t>(adv), std::memory_order_acq_rel);
+        if (prevRem - static_cast<int64_t>(adv) <= 0) {
+          gaplessPendingBoundaryFrames_.store(0, std::memory_order_release);
+          seekBaseUs_.store(0, std::memory_order_release);
+          framesPlayedSinceSeek_.store(0, std::memory_order_release);
+          durationMs_.store(
+              gaplessNextDurationMs_.load(std::memory_order_acquire),
+              std::memory_order_release);
+          gaplessAdvancedCount_.fetch_add(1, std::memory_order_release);
+        }
+      }
+
+      if (readFloats > 0 &&
+          hostTapEnabled_.load(std::memory_order_acquire) &&
+          !receiverMode_.load(std::memory_order_acquire)) {
+        hostTapRing_.write(dry, floatsNeeded);
+        lastTappedPosMs_.store(positionMs(), std::memory_order_release);
+      }
     } else {
       std::memset(dry, 0, floatsNeeded * sizeof(float));
     }
 
     const float targetDuck = targetDuckGain_.load(std::memory_order_relaxed);
-    if (std::abs(targetDuck - currentDuckGain_) > 1.0e-4f || targetDuck < 0.999f) {
+    const float targetSleep = targetSleepGain_.load(std::memory_order_relaxed);
+    if (std::abs(targetDuck - currentDuckGain_) > 1.0e-4f || targetDuck < 0.999f ||
+        std::abs(targetSleep - currentSleepGain_) > 1.0e-4f || targetSleep < 0.999f) {
       for (size_t i = 0; i < floatsNeeded; i += 2) {
         currentDuckGain_ += (targetDuck - currentDuckGain_) * 0.002f;
-        dry[i] *= currentDuckGain_;
-        dry[i + 1] *= currentDuckGain_;
+        currentSleepGain_ += (targetSleep - currentSleepGain_) * 0.002f;
+        const float combined = currentDuckGain_ * currentSleepGain_;
+        dry[i] *= combined;
+        dry[i + 1] *= combined;
+      }
+    }
+
+    // Optional Multi-Speaker L/R channel separation (0=Stereo, 1=Left, 2=Right)
+    const int32_t chMode = speakerChannelMode_.load(std::memory_order_relaxed);
+    if (chMode == 1) {
+      for (size_t i = 0; i < floatsNeeded; i += 2) {
+        dry[i + 1] = dry[i];
+      }
+    } else if (chMode == 2) {
+      for (size_t i = 0; i < floatsNeeded; i += 2) {
+        dry[i] = dry[i + 1];
+      }
+    }
+
+    // Independent local Receiver gain (never sent to or overridden by Host)
+    if (receiverMode_.load(std::memory_order_relaxed)) {
+      const float targetGain = targetReceiverGain_.load(std::memory_order_relaxed);
+      if (std::abs(targetGain - currentReceiverGain_) > 1.0e-4f || targetGain < 0.999f) {
+        for (size_t i = 0; i < floatsNeeded; i += 2) {
+          currentReceiverGain_ += (targetGain - currentReceiverGain_) * 0.005f;
+          dry[i] *= currentReceiverGain_;
+          dry[i + 1] *= currentReceiverGain_;
+        }
       }
     }
 
@@ -488,7 +934,7 @@ class AndroidAudioPipeline {
           std::lock_guard<std::mutex> lock(cmdMutex_);
           if (cmdLoad_ || cmdStop_ || cmdSeekMs_ >= 0) return;
         }
-        const size_t written = ringBuffer_.write(inStereo + offset, totalFloats - offset);
+        const size_t written = writeRing().write(inStereo + offset, totalFloats - offset);
         offset += written;
         if (offset < totalFloats) {
           std::this_thread::sleep_for(std::chrono::milliseconds(4));
@@ -529,7 +975,7 @@ class AndroidAudioPipeline {
         std::lock_guard<std::mutex> lock(cmdMutex_);
         if (cmdLoad_ || cmdStop_ || cmdSeekMs_ >= 0) return;
       }
-      const size_t written = ringBuffer_.write(outChunk.data() + offset, outChunk.size() - offset);
+      const size_t written = writeRing().write(outChunk.data() + offset, outChunk.size() - offset);
       offset += written;
       if (offset < outChunk.size()) {
         std::this_thread::sleep_for(std::chrono::milliseconds(4));
@@ -555,8 +1001,10 @@ class AndroidAudioPipeline {
 
     std::vector<float> stereoScratch;
     std::vector<float> resampledScratch;
+    bool trimmingLeadingSilence = false;
+    int32_t leadingTrimmedFrames = 0;
 
-    auto releaseSource = [&]() {
+    auto releaseSource = [&](bool clearAudioBuffers) {
       closeExtractorAndCodec(extractor, codec);
       if (activeFd >= 0) {
         close(activeFd);
@@ -565,9 +1013,18 @@ class AndroidAudioPipeline {
       inputEos = false;
       outputEos = false;
       decoderEof_.store(false, std::memory_order_release);
-      ringBuffer_.clear();
+      if (clearAudioBuffers) {
+        ringBuffer_.clear();
+        crossfadeRing_.clear();
+        crossfadeRemainingFrames_.store(0, std::memory_order_release);
+        activeDeckIndex_.store(0, std::memory_order_release);
+        writeDeckIndex_.store(0, std::memory_order_release);
+        gaplessPendingBoundaryFrames_.store(0, std::memory_order_release);
+      }
       resamplePhase = 0.0;
       hasPrev = false;
+      trimmingLeadingSilence = false;
+      leadingTrimmedFrames = 0;
     };
 
     while (!shuttingDown_.load(std::memory_order_acquire)) {
@@ -579,6 +1036,9 @@ class AndroidAudioPipeline {
       int nextFd = -1;
       int64_t nextLen = 0;
       bool doLoad = false;
+      bool doCrossfade = false;
+      int32_t crossfadeMs = 0;
+      bool isGaplessHandoff = false;
       bool autoPlay = false;
       bool doStop = false;
       int64_t seekMs = -1;
@@ -586,7 +1046,7 @@ class AndroidAudioPipeline {
       {
         std::unique_lock<std::mutex> lock(cmdMutex_);
         if (!cmdLoad_ && !cmdStop_ && cmdSeekMs_ < 0 &&
-            (!codec || outputEos || ringBuffer_.availableWrite() < 4096)) {
+            (!codec || outputEos || writeRing().availableWrite() < 4096)) {
           cmdCv_.wait_for(lock, std::chrono::milliseconds(15));
         }
         if (cmdStop_) {
@@ -596,6 +1056,10 @@ class AndroidAudioPipeline {
         if (cmdLoad_) {
           doLoad = true;
           cmdLoad_ = false;
+          doCrossfade = cmdCrossfadeLoad_;
+          crossfadeMs = cmdCrossfadeMs_;
+          cmdCrossfadeLoad_ = false;
+          cmdCrossfadeMs_ = 0;
           nextFd = pendingFd_;
           nextLen = pendingLength_;
           autoPlay = cmdAutoPlay_;
@@ -610,19 +1074,63 @@ class AndroidAudioPipeline {
       if (shuttingDown_.load(std::memory_order_acquire)) break;
 
       if (doStop) {
-        releaseSource();
+        releaseSource(true);
+      }
+
+      if (receiverMode_.load(std::memory_order_acquire)) {
+        releaseSource(true);
+        decoderIdle_.store(true, std::memory_order_release);
+        continue;
+      }
+      decoderIdle_.store(false, std::memory_order_release);
+
+      // Automatic Gapless Transition: consume pre-queued next track at decoder EOF without clearing buffer!
+      if (!doLoad && outputEos && gaplessEnabled_.load(std::memory_order_acquire)) {
+        std::lock_guard<std::mutex> lock(cmdMutex_);
+        if (queuedNextFd_ >= 0) {
+          nextFd = queuedNextFd_;
+          nextLen = queuedNextLength_;
+          queuedNextFd_ = -1;
+          queuedNextLength_ = 0;
+          doLoad = true;
+          isGaplessHandoff = true;
+          autoPlay = true;
+        }
       }
 
       if (doLoad && nextFd >= 0) {
-        releaseSource();
+        if (doCrossfade) {
+          // Flip incoming writes to alternate ring buffer while outgoing tail fades seamlessly
+          const int32_t prevDeck = activeDeckIndex_.load(std::memory_order_acquire);
+          const int32_t nextDeck = 1 - prevDeck;
+          releaseSource(false);
+          writeDeckIndex_.store(nextDeck, std::memory_order_release);
+          (nextDeck == 0 ? ringBuffer_ : crossfadeRing_).clear();
+          const int32_t sr = std::max(8000, outputSampleRate_.load(std::memory_order_acquire));
+          crossfadeTotalFrames_ = (static_cast<int64_t>(sr) * crossfadeMs) / 1000LL;
+          activeDeckIndex_.store(nextDeck, std::memory_order_release);
+          crossfadeRemainingFrames_.store(crossfadeTotalFrames_, std::memory_order_release);
+        } else if (isGaplessHandoff) {
+          const int64_t bufferedFramesBeforeNext =
+              static_cast<int64_t>(writeRing().availableRead() / kChannels);
+          gaplessPendingBoundaryFrames_.store(
+              std::max<int64_t>(1, bufferedFramesBeforeNext),
+              std::memory_order_release);
+          releaseSource(false);
+        } else {
+          releaseSource(true);
+        }
+
         activeFd = nextFd;
+        trimmingLeadingSilence = gaplessEnabled_.load(std::memory_order_acquire);
+        leadingTrimmedFrames = 0;
         extractor = AMediaExtractor_new();
         media_status_t status = AMediaExtractor_setDataSourceFd(
             extractor, activeFd, 0, nextLen);
 
         if (status != AMEDIA_OK) {
           LOGE("AMediaExtractor_setDataSourceFd failed: %d", status);
-          releaseSource();
+          releaseSource(!isGaplessHandoff);
           continue;
         }
 
@@ -647,14 +1155,20 @@ class AndroidAudioPipeline {
         if (audioTrackIdx < 0 || !selectedFmt || !mime) {
           LOGE("No audio track found in media source");
           if (selectedFmt) AMediaFormat_delete(selectedFmt);
-          releaseSource();
+          releaseSource(!isGaplessHandoff);
           continue;
         }
 
         AMediaExtractor_selectTrack(extractor, static_cast<size_t>(audioTrackIdx));
         int64_t durUs = 0;
+        int64_t parsedDurMs = 0;
         if (AMediaFormat_getInt64(selectedFmt, AMEDIAFORMAT_KEY_DURATION, &durUs)) {
-          durationMs_.store(std::max<int64_t>(0, durUs / 1000), std::memory_order_release);
+          parsedDurMs = std::max<int64_t>(0, durUs / 1000);
+        }
+        if (isGaplessHandoff) {
+          gaplessNextDurationMs_.store(parsedDurMs, std::memory_order_release);
+        } else {
+          durationMs_.store(parsedDurMs, std::memory_order_release);
         }
         AMediaFormat_getInt32(selectedFmt, AMEDIAFORMAT_KEY_SAMPLE_RATE, &srcSampleRate);
         AMediaFormat_getInt32(selectedFmt, AMEDIAFORMAT_KEY_CHANNEL_COUNT, &srcChannels);
@@ -669,7 +1183,7 @@ class AndroidAudioPipeline {
         if (!codec) {
           LOGE("AMediaCodec_createDecoderByType failed for %s", mime);
           AMediaFormat_delete(selectedFmt);
-          releaseSource();
+          releaseSource(!isGaplessHandoff);
           continue;
         }
 
@@ -677,13 +1191,15 @@ class AndroidAudioPipeline {
             AMediaCodec_start(codec) != AMEDIA_OK) {
           LOGE("AMediaCodec configure/start failed for %s", mime);
           AMediaFormat_delete(selectedFmt);
-          releaseSource();
+          releaseSource(!isGaplessHandoff);
           continue;
         }
         AMediaFormat_delete(selectedFmt);
 
-        seekBaseUs_.store(0, std::memory_order_release);
-        framesPlayedSinceSeek_.store(0, std::memory_order_release);
+        if (!isGaplessHandoff) {
+          seekBaseUs_.store(0, std::memory_order_release);
+          framesPlayedSinceSeek_.store(0, std::memory_order_release);
+        }
         completed_.store(false, std::memory_order_release);
         playing_.store(autoPlay, std::memory_order_release);
       }
@@ -698,7 +1214,8 @@ class AndroidAudioPipeline {
         const int64_t actualUs = AMediaExtractor_getSampleTime(extractor);
         seekBaseUs_.store(actualUs >= 0 ? actualUs : seekMs * 1000, std::memory_order_release);
         framesPlayedSinceSeek_.store(0, std::memory_order_release);
-        ringBuffer_.clear();
+        writeRing().clear();
+        crossfadeRemainingFrames_.store(0, std::memory_order_release);
         inputEos = false;
         outputEos = false;
         decoderEof_.store(false, std::memory_order_release);
@@ -772,16 +1289,37 @@ class AndroidAudioPipeline {
                 }
               }
 
-              pushResampledStereo(
-                  stereoScratch.data(),
-                  frames,
-                  std::max(8000, srcSampleRate),
-                  std::max(8000, outputSampleRate_.load(std::memory_order_acquire)),
-                  resampledScratch,
-                  resamplePhase,
-                  prevL,
-                  prevR,
-                  hasPrev);
+              int32_t startFrame = 0;
+              if (trimmingLeadingSilence) {
+                constexpr float kSilenceThreshold = 0.00125f; // ~ -58 dBFS
+                constexpr int32_t kMaxTrimFrames = 72000;
+                while (startFrame < frames && leadingTrimmedFrames < kMaxTrimFrames) {
+                  if (std::abs(stereoScratch[startFrame * 2]) > kSilenceThreshold ||
+                      std::abs(stereoScratch[startFrame * 2 + 1]) > kSilenceThreshold) {
+                    trimmingLeadingSilence = false;
+                    break;
+                  }
+                  ++startFrame;
+                  ++leadingTrimmedFrames;
+                }
+                if (leadingTrimmedFrames >= kMaxTrimFrames) {
+                  trimmingLeadingSilence = false;
+                }
+              }
+
+              const int32_t emitFrames = frames - startFrame;
+              if (emitFrames > 0) {
+                pushResampledStereo(
+                    stereoScratch.data() + startFrame * 2,
+                    emitFrames,
+                    std::max(8000, srcSampleRate),
+                    std::max(8000, outputSampleRate_.load(std::memory_order_acquire)),
+                    resampledScratch,
+                    resamplePhase,
+                    prevL,
+                    prevR,
+                    hasPrev);
+              }
             }
           }
         }
@@ -804,12 +1342,16 @@ class AndroidAudioPipeline {
       }
     }
 
-    releaseSource();
+    releaseSource(true);
   }
 
   desibeats::DspEngine dspEngine_;
   desibeats::LockFreePcmRingBuffer ringBuffer_;
+  desibeats::LockFreePcmRingBuffer crossfadeRing_;
+  desibeats::LockFreePcmRingBuffer hostTapRing_;
   std::vector<float> callbackScratch_;
+  std::vector<float> crossfadeScratch_;
+  std::vector<float> rateScratch_;
 
   AAudioApi aaudio_{};
   bool aaudioLoaded_{false};
@@ -823,6 +1365,7 @@ class AndroidAudioPipeline {
   SLAndroidSimpleBufferQueueItf slBufferQueue_{nullptr};
   std::vector<float> openslFloatScratch_;
   std::vector<int16_t> openslPcmBuffers_[2];
+  std::vector<float> receiverConvScratch_;
   int openslBufIndex_{0};
 
   std::atomic<int32_t> outputSampleRate_{48000};
@@ -832,21 +1375,51 @@ class AndroidAudioPipeline {
   std::atomic<bool> decoderEof_{false};
   std::atomic<bool> shuttingDown_{false};
   std::atomic<bool> streamRestartRequested_{false};
+  std::atomic<bool> receiverMode_{false};
+  std::atomic<bool> decoderIdle_{true};
+  std::atomic<bool> hostTapEnabled_{false};
+  std::atomic<bool> gaplessEnabled_{true};
+
+  std::atomic<int32_t> activeDeckIndex_{0};
+  std::atomic<int32_t> writeDeckIndex_{0};
+  std::atomic<int64_t> crossfadeRemainingFrames_{0};
+  int64_t crossfadeTotalFrames_{0};
+  std::atomic<int64_t> gaplessPendingBoundaryFrames_{0};
+  std::atomic<int64_t> gaplessNextDurationMs_{0};
+  std::atomic<int32_t> gaplessAdvancedCount_{0};
+
+  std::atomic<float> playbackSpeed_{1.0f};
+  std::atomic<float> driftRatio_{1.0f};
+  double ratePhase_{0.0};
+  float ratePrevL_{0.0f};
+  float ratePrevR_{0.0f};
+  bool rateHasPrev_{false};
 
   std::atomic<int64_t> durationMs_{0};
   std::atomic<int64_t> seekBaseUs_{0};
   std::atomic<uint64_t> framesPlayedSinceSeek_{0};
+  std::atomic<int64_t> lastTappedPosMs_{0};
 
   std::atomic<float> targetDuckGain_{1.0f};
   float currentDuckGain_{1.0f};
+  std::atomic<float> targetSleepGain_{1.0f};
+  float currentSleepGain_{1.0f};
+  std::atomic<float> targetReceiverGain_{1.0f};
+  float currentReceiverGain_{1.0f};
+  std::atomic<int32_t> speakerChannelMode_{0};
 
+  std::mutex receiverPushMutex_;
   std::mutex cmdMutex_;
   std::condition_variable cmdCv_;
   bool cmdLoad_{false};
+  bool cmdCrossfadeLoad_{false};
+  int32_t cmdCrossfadeMs_{0};
   bool cmdAutoPlay_{false};
   bool cmdStop_{false};
   int pendingFd_{-1};
   int64_t pendingLength_{0};
+  int queuedNextFd_{-1};
+  int64_t queuedNextLength_{0};
   int64_t cmdSeekMs_{-1};
   std::thread decoderThread_;
 };
@@ -1010,6 +1583,208 @@ Java_com_velour_music_velour_1music_NativeAudioEngine_nativeGetXRunCount(
     jlong handle) {
   auto* p = reinterpret_cast<AndroidAudioPipeline*>(handle);
   return p ? static_cast<jint>(p->xrunCount()) : 0;
+}
+
+JNIEXPORT void JNICALL
+Java_com_velour_music_velour_1music_NativeAudioEngine_nativeSetPlaybackSpeed(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jlong handle,
+    jfloat speed) {
+  if (auto* p = reinterpret_cast<AndroidAudioPipeline*>(handle)) {
+    p->setPlaybackSpeed(speed);
+  }
+}
+
+JNIEXPORT void JNICALL
+Java_com_velour_music_velour_1music_NativeAudioEngine_nativeSetDriftRatio(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jlong handle,
+    jfloat ratio) {
+  if (auto* p = reinterpret_cast<AndroidAudioPipeline*>(handle)) {
+    p->setDriftCorrectionRatio(ratio);
+  }
+}
+
+JNIEXPORT void JNICALL
+Java_com_velour_music_velour_1music_NativeAudioEngine_nativeSetHostTapEnabled(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jlong handle,
+    jboolean enabled) {
+  if (auto* p = reinterpret_cast<AndroidAudioPipeline*>(handle)) {
+    p->setHostTapEnabled(enabled == JNI_TRUE);
+  }
+}
+
+JNIEXPORT jint JNICALL
+Java_com_velour_music_velour_1music_NativeAudioEngine_nativeReadHostTapPcm16(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jlong handle,
+    jshortArray outPcm,
+    jint maxFrames,
+    jlongArray outPosMs) {
+  auto* p = reinterpret_cast<AndroidAudioPipeline*>(handle);
+  if (!p || !outPcm || maxFrames <= 0) return 0;
+  const jsize cap = env->GetArrayLength(outPcm);
+  const int32_t safeFrames = std::min(static_cast<int32_t>(maxFrames), static_cast<int32_t>(cap / 2));
+  if (safeFrames <= 0) return 0;
+  jshort* dst = env->GetShortArrayElements(outPcm, nullptr);
+  if (!dst) return 0;
+  int64_t posMs = 0;
+  const int32_t readFrames = p->readHostTapPcm16(reinterpret_cast<int16_t*>(dst), safeFrames, &posMs);
+  env->ReleaseShortArrayElements(outPcm, dst, 0);
+  if (outPosMs && env->GetArrayLength(outPosMs) >= 1) {
+    jlong jpos = static_cast<jlong>(posMs);
+    env->SetLongArrayRegion(outPosMs, 0, 1, &jpos);
+  }
+  return static_cast<jint>(readFrames);
+}
+
+JNIEXPORT void JNICALL
+Java_com_velour_music_velour_1music_NativeAudioEngine_nativeEnterReceiverMode(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jlong handle,
+    jboolean autoPlay) {
+  if (auto* p = reinterpret_cast<AndroidAudioPipeline*>(handle)) {
+    p->enterReceiverMode(autoPlay == JNI_TRUE);
+  }
+}
+
+JNIEXPORT void JNICALL
+Java_com_velour_music_velour_1music_NativeAudioEngine_nativeResetReceiverBuffer(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jlong handle,
+    jlong positionMs) {
+  if (auto* p = reinterpret_cast<AndroidAudioPipeline*>(handle)) {
+    p->resetReceiverBuffer(positionMs);
+  }
+}
+
+JNIEXPORT jint JNICALL
+Java_com_velour_music_velour_1music_NativeAudioEngine_nativePushReceiverPcm16(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jlong handle,
+    jshortArray pcm,
+    jint frameCount,
+    jint srcSampleRate,
+    jlong positionMs) {
+  auto* p = reinterpret_cast<AndroidAudioPipeline*>(handle);
+  if (!p || !pcm || frameCount <= 0) return 0;
+  const jsize len = env->GetArrayLength(pcm);
+  const int32_t safeFrames = std::min(static_cast<int32_t>(frameCount), static_cast<int32_t>(len / 2));
+  if (safeFrames <= 0) return 0;
+  jshort* src = env->GetShortArrayElements(pcm, nullptr);
+  if (!src) return 0;
+  const int32_t pushed = p->pushReceiverPcm16(
+      reinterpret_cast<const int16_t*>(src),
+      safeFrames,
+      srcSampleRate,
+      positionMs);
+  env->ReleaseShortArrayElements(pcm, src, JNI_ABORT);
+  return static_cast<jint>(pushed);
+}
+
+JNIEXPORT void JNICALL
+Java_com_velour_music_velour_1music_NativeAudioEngine_nativeExitReceiverMode(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jlong handle) {
+  if (auto* p = reinterpret_cast<AndroidAudioPipeline*>(handle)) {
+    p->exitReceiverMode();
+  }
+}
+
+JNIEXPORT jint JNICALL
+Java_com_velour_music_velour_1music_NativeAudioEngine_nativeGetReceiverBufferedMs(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jlong handle) {
+  auto* p = reinterpret_cast<AndroidAudioPipeline*>(handle);
+  return p ? static_cast<jint>(p->receiverBufferedMs()) : 0;
+}
+
+JNIEXPORT void JNICALL
+Java_com_velour_music_velour_1music_NativeAudioEngine_nativeSetReceiverVolume(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jlong handle,
+    jfloat gain) {
+  if (auto* p = reinterpret_cast<AndroidAudioPipeline*>(handle)) {
+    p->setReceiverVolume(gain);
+  }
+}
+
+JNIEXPORT void JNICALL
+Java_com_velour_music_velour_1music_NativeAudioEngine_nativeSetSpeakerChannelMode(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jlong handle,
+    jint mode) {
+  if (auto* p = reinterpret_cast<AndroidAudioPipeline*>(handle)) {
+    p->setSpeakerChannelMode(mode);
+  }
+}
+
+JNIEXPORT void JNICALL
+Java_com_velour_music_velour_1music_NativeAudioEngine_nativeSetGaplessEnabled(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jlong handle,
+    jboolean enabled) {
+  if (auto* p = reinterpret_cast<AndroidAudioPipeline*>(handle)) {
+    p->setGaplessEnabled(enabled == JNI_TRUE);
+  }
+}
+
+JNIEXPORT void JNICALL
+Java_com_velour_music_velour_1music_NativeAudioEngine_nativeSetSleepFadeGain(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jlong handle,
+    jfloat gain) {
+  if (auto* p = reinterpret_cast<AndroidAudioPipeline*>(handle)) {
+    p->setSleepFadeGain(gain);
+  }
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_velour_music_velour_1music_NativeAudioEngine_nativeQueueNextFd(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jlong handle,
+    jint fd,
+    jlong lengthBytes) {
+  auto* p = reinterpret_cast<AndroidAudioPipeline*>(handle);
+  if (!p) return JNI_FALSE;
+  return p->queueNextFd(fd, lengthBytes) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_velour_music_velour_1music_NativeAudioEngine_nativeCrossfadeToFd(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jlong handle,
+    jint fd,
+    jlong lengthBytes,
+    jint crossfadeMs) {
+  auto* p = reinterpret_cast<AndroidAudioPipeline*>(handle);
+  if (!p) return JNI_FALSE;
+  return p->crossfadeToFd(fd, lengthBytes, crossfadeMs) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_velour_music_velour_1music_NativeAudioEngine_nativeGetGaplessAdvancedCount(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jlong handle) {
+  auto* p = reinterpret_cast<AndroidAudioPipeline*>(handle);
+  return p ? static_cast<jint>(p->gaplessAdvancedCount()) : 0;
 }
 
 }  // extern "C"

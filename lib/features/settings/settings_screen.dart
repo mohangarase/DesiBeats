@@ -4,12 +4,14 @@ import 'package:provider/provider.dart';
 import '../../core/config/app_config.dart';
 import '../../core/config/firebase_bootstrap.dart';
 import '../../core/theme/app_colors.dart';
+import '../../core/utils/duration_formatter.dart';
 import '../../core/widgets/confirm_dialog.dart';
 import '../../state/dsp_provider.dart';
 import '../../state/library_provider.dart';
 import '../../state/player_provider.dart';
 import '../../state/settings_provider.dart';
 import '../equalizer/dsp_studio_screen.dart';
+import '../player/widgets/sleep_timer_sheet.dart';
 
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key});
@@ -39,7 +41,7 @@ class SettingsScreen extends StatelessWidget {
     final settings = settingsProv.settings;
     final library = context.watch<LibraryProvider>();
     final dsp = context.watch<DspProvider>();
-    final player = context.read<PlayerProvider>();
+    final player = context.watch<PlayerProvider>();
 
     return Scaffold(
       appBar: AppBar(title: const Text('Settings')),
@@ -67,13 +69,94 @@ class SettingsScreen extends StatelessWidget {
                 const Divider(height: 1),
                 SwitchListTile(
                   value: settings.gaplessTransition,
-                  onChanged: settingsProv.setGaplessTransition,
+                  onChanged: (v) async {
+                    await settingsProv.setGaplessTransition(v);
+                    player.setGaplessEnabled(v);
+                  },
                   activeThumbColor: AppColors.accentSoft,
                   activeTrackColor: AppColors.steelAccent,
-                  title: const Text('Smooth track transitions'),
+                  title: const Text('Gapless Playback'),
                   subtitle: const Text(
-                    'Pre-load local audio transitions between tracks',
+                    'Remove silence between tracks using zero-gap preloading',
                   ),
+                ),
+                const Divider(height: 1),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          const Text(
+                            'Crossfade Transition',
+                            style: TextStyle(fontSize: 15),
+                          ),
+                          Text(
+                            settings.crossfadeDurationSeconds == 0
+                                ? 'OFF'
+                                : '${settings.crossfadeDurationSeconds}s',
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w700,
+                              color: AppColors.accentBright,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const Text(
+                        'Smooth equal-power fade between consecutive songs',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: AppColors.textSecondary,
+                        ),
+                      ),
+                      Slider(
+                        value: settings.crossfadeDurationSeconds.toDouble(),
+                        min: 0,
+                        max: 12,
+                        divisions: 12,
+                        onChanged: (v) {
+                          final sec = v.round();
+                          player.setCrossfadeDurationSeconds(sec);
+                          settingsProv.setCrossfadeDurationSeconds(sec);
+                        },
+                      ),
+                    ],
+                  ),
+                ),
+                const Divider(height: 1),
+                SwitchListTile(
+                  value: settings.autoResumePlayback,
+                  onChanged: (v) async {
+                    await settingsProv.setAutoResumePlayback(v);
+                    player.setAutoResumeEnabled(v);
+                  },
+                  activeThumbColor: AppColors.accentSoft,
+                  activeTrackColor: AppColors.steelAccent,
+                  title: const Text('Auto Resume Last Position'),
+                  subtitle: const Text(
+                    'Continue from your saved track & timestamp on app restart',
+                  ),
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: Icon(
+                    Icons.bedtime_rounded,
+                    color: player.hasActiveSleepTimer
+                        ? AppColors.accentBright
+                        : AppColors.accentSoft,
+                  ),
+                  title: const Text('Smart Sleep Timer'),
+                  subtitle: Text(
+                    player.hasActiveSleepTimer
+                        ? (player.sleepTimerRemaining != null
+                            ? 'Active • ${DurationFormatter.format(player.sleepTimerRemaining!)} remaining'
+                            : 'Active • Pauses at end of current song')
+                        : 'Set sleep countdown or pause at track end',
+                  ),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => showSleepTimerSheet(context),
                 ),
                 const Divider(height: 1),
                 SwitchListTile(

@@ -266,6 +266,52 @@ void main() {
   });
 
   testWidgets(
+      'DspStudioScreen Easy Mode provides 1-tap Deep & Punchy tune with anti-clipping headroom',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final storage = LocalStorageService(prefs);
+    final dsp = DspProvider(storage: storage);
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider.value(value: dsp),
+          ChangeNotifierProvider(create: (_) => PlayerProvider()),
+        ],
+        child: const MaterialApp(
+          home: DspStudioScreen(),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    await tester.tap(find.byKey(const ValueKey('dsp_easy_mode_chip')));
+    await tester.pump();
+    expect(find.byKey(const ValueKey('dsp_easy_view_list')), findsOneWidget);
+    expect(find.text('Easy Tune (Clean & Punchy)'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('easy_mood_deep_punch')));
+    await tester.pump();
+
+    expect(dsp.config.bassEnabled, isTrue);
+    expect(dsp.config.subBassDb, greaterThanOrEqualTo(4.0));
+    expect(dsp.config.punchBassIntensity, greaterThanOrEqualTo(0.45));
+    expect(dsp.config.preampDb, lessThanOrEqualTo(-3.0));
+    expect(dsp.config.limiterEnabled, isTrue);
+    expect(dsp.config.limiterCeilingDb, lessThanOrEqualTo(-0.5));
+    expect(find.text('Anti-Clip ON'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
       'NowPlayingScreen switches between Album Photo and all 8 live DSP Audio Visualizer styles',
       (tester) async {
     tester.view.physicalSize = const Size(390, 844);

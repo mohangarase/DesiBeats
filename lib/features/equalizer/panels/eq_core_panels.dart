@@ -6,6 +6,7 @@ import '../../../dsp/models/dsp_presets.dart';
 import '../../../state/dsp_provider.dart';
 import '../widgets/dsp_graphs.dart';
 import '../widgets/dsp_studio_widgets.dart';
+import '../widgets/easy_sound_tuner_card.dart';
 import '../widgets/hardware_eq_console.dart';
 
 /// Panel 1: Main Equalizer (Master Overview, Preamp, Interactive Curve, Quick Toggles, Pipeline Order)
@@ -259,6 +260,7 @@ class MainEqualizerPanel extends StatelessWidget {
             ],
           ),
         ),
+        EasySoundTunerCard(dsp: dsp),
         DspSectionCard(
           title: 'DSP Modules Quick Matrix',
           subtitle: 'Individual real-time enable/bypass switches',

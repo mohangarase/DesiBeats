@@ -133,15 +133,18 @@ void BassAndHarmonicEngine::processSample(float& l, float& r) noexcept {
       punchGainSmooth_ = 1.0f;
     }
 
-    // Automatic headroom bass compressor (always protects against low-end overload)
+    // Automatic headroom bass compressor (progressively tightens on heavy sub+punch overload)
     const float effectiveComp = std::max(0.32f, bassCompAmount_);
     const float peak = std::max(std::abs(lowL), std::abs(lowR));
     const float c = peak > bassCompEnv_ ? bassCompAttackCoeff_ : bassCompReleaseCoeff_;
     bassCompEnv_ = flushDenormal(c * bassCompEnv_ + (1.0f - c) * peak);
-    const float threshold = 0.55f - effectiveComp * 0.25f;
+    const float threshold = 0.52f - effectiveComp * 0.24f;
     if (bassCompEnv_ > threshold) {
       const float over = bassCompEnv_ / threshold;
-      const float compGain = std::pow(over, -0.68f * effectiveComp);
+      const float slope = bassCompEnv_ > 0.65f
+          ? std::min(0.86f, 0.68f * effectiveComp + (bassCompEnv_ - 0.65f) * 0.45f)
+          : (0.68f * effectiveComp);
+      const float compGain = std::pow(over, -slope);
       lowL *= compGain;
       lowR *= compGain;
     }

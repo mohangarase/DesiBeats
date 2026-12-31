@@ -2,11 +2,15 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/theme/app_colors.dart';
+import '../../dsp/models/dsp_models.dart';
 import '../../state/dsp_provider.dart';
 import 'panels/bass_and_dynamics_panels.dart';
 import 'panels/eq_core_panels.dart';
 import 'panels/presets_and_devices_panels.dart';
 import 'panels/spatial_reverb_analyzer_panels.dart';
+import 'widgets/dsp_graphs.dart';
+import 'widgets/dsp_studio_widgets.dart';
+import 'widgets/easy_sound_tuner_card.dart';
 
 class DspStudioScreen extends StatefulWidget {
   const DspStudioScreen({super.key, this.initialPanel = 0});
@@ -43,6 +47,7 @@ class _DspStudioScreenState extends State<DspStudioScreen> {
   ];
 
   late int _selectedPanel = widget.initialPanel.clamp(0, _panelTitles.length - 1);
+  bool _easyMode = false;
   DspProvider? _dspRef;
 
   @override
@@ -140,42 +145,135 @@ class _DspStudioScreenState extends State<DspStudioScreen> {
       ),
       body: Column(
         children: [
-          // 13-Panel Selector Bar
+          // Easy Tune toggle + 13-Panel Selector Bar
           SizedBox(
             height: 48,
-            child: ListView.separated(
-              key: const ValueKey('dsp_panel_tab_bar'),
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-              scrollDirection: Axis.horizontal,
-              itemCount: _panelTitles.length,
-              separatorBuilder: (_, _) => const SizedBox(width: 8),
-              itemBuilder: (_, idx) {
-                final selected = idx == _selectedPanel;
-                return ChoiceChip(
-                  key: ValueKey('dsp_panel_tab_$idx'),
-                  label: Text('${idx + 1}. ${_panelTitles[idx]}'),
-                  selected: selected,
-                  onSelected: (_) => setState(() => _selectedPanel = idx),
-                  selectedColor: AppColors.steelAccent,
-                  backgroundColor: AppColors.oxfordBlue.withValues(alpha: 0.7),
-                  side: BorderSide(
-                    color: selected ? AppColors.accentBright : AppColors.chipBorder,
+            child: Row(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(left: 12, right: 6),
+                  child: ChoiceChip(
+                    key: const ValueKey('dsp_easy_mode_chip'),
+                    avatar: Icon(
+                      Icons.auto_fix_high_rounded,
+                      size: 15,
+                      color: _easyMode
+                          ? AppColors.textPrimary
+                          : AppColors.accentBright,
+                    ),
+                    label: const Text('Easy'),
+                    selected: _easyMode,
+                    onSelected: (_) => setState(() => _easyMode = !_easyMode),
+                    selectedColor: AppColors.steelAccent,
+                    backgroundColor: AppColors.oxfordBlue,
+                    side: BorderSide(
+                      color: _easyMode
+                          ? AppColors.accentBright
+                          : AppColors.chipBorder,
+                    ),
+                    labelStyle: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: _easyMode
+                          ? AppColors.textPrimary
+                          : AppColors.accentSoft,
+                    ),
                   ),
-                  labelStyle: TextStyle(
-                    fontSize: 12,
-                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                    color: selected ? AppColors.textPrimary : AppColors.textSecondary,
+                ),
+                Expanded(
+                  child: ListView.separated(
+                    key: const ValueKey('dsp_panel_tab_bar'),
+                    padding: const EdgeInsets.only(
+                      left: 2,
+                      right: 14,
+                      top: 7,
+                      bottom: 7,
+                    ),
+                    scrollDirection: Axis.horizontal,
+                    itemCount: _panelTitles.length,
+                    separatorBuilder: (_, _) => const SizedBox(width: 8),
+                    itemBuilder: (_, idx) {
+                      final selected = !_easyMode && idx == _selectedPanel;
+                      return ChoiceChip(
+                        key: ValueKey('dsp_panel_tab_$idx'),
+                        label: Text('${idx + 1}. ${_panelTitles[idx]}'),
+                        selected: selected,
+                        onSelected: (_) => setState(() {
+                          _easyMode = false;
+                          _selectedPanel = idx;
+                        }),
+                        selectedColor: AppColors.steelAccent,
+                        backgroundColor:
+                            AppColors.oxfordBlue.withValues(alpha: 0.7),
+                        side: BorderSide(
+                          color: selected
+                              ? AppColors.accentBright
+                              : AppColors.chipBorder,
+                        ),
+                        labelStyle: TextStyle(
+                          fontSize: 12,
+                          fontWeight:
+                              selected ? FontWeight.w700 : FontWeight.w500,
+                          color: selected
+                              ? AppColors.textPrimary
+                              : AppColors.textSecondary,
+                        ),
+                      );
+                    },
                   ),
-                );
-              },
+                ),
+              ],
             ),
           ),
 
           Expanded(
-            child: _buildPanel(_selectedPanel, dsp),
+            child: _easyMode
+                ? _buildEasyView(dsp)
+                : _buildPanel(_selectedPanel, dsp),
           ),
         ],
       ),
+    );
+  }
+
+  Widget _buildEasyView(DspProvider dsp) {
+    final cfg = dsp.config;
+    final globalEq = dsp.globalEqState;
+    return ListView(
+      key: const ValueKey('dsp_easy_view_list'),
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
+      children: [
+        ValueListenableBuilder<DspTelemetrySnapshot>(
+          valueListenable: dsp.telemetryNotifier,
+          builder: (_, t, _) => FrequencyResponseGraph(
+            responseDb: dsp.frequencyResponseDb,
+            outputSpectrum: t.outputSpectrum,
+            parametricNodes: cfg.parametricNodes,
+            showParametricNodes: cfg.parametricEqEnabled,
+            bypassed: dsp.isGlobalBypass,
+            height: 150,
+          ),
+        ),
+        const SizedBox(height: 12),
+        EasySoundTunerCard(
+          dsp: dsp,
+          onSwitchToPro: () => setState(() => _easyMode = false),
+        ),
+        if (globalEq.supported)
+          DspSectionCard(
+            title: 'External Apps Equalizer',
+            subtitle: globalEq.statusMessage,
+            enabled: globalEq.enabled,
+            onToggle: (v) => dsp.setGlobalEqualizerEnabled(v),
+            child: Text(
+              dsp.globalEqPlatformNote,
+              style: const TextStyle(
+                fontSize: 11.5,
+                color: AppColors.textSecondary,
+              ),
+            ),
+          ),
+      ],
     );
   }
 }

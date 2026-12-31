@@ -795,7 +795,11 @@ class AndroidAudioPipeline {
                 (static_cast<size_t>(safeFrames) - outFrames) * kChannels * sizeof(float));
           }
           framesPlayedSinceSeek_.fetch_add(static_cast<uint64_t>(outFrames), std::memory_order_relaxed);
-          rateBufferedFrames_ = 0;
+          const size_t remain = rateBufferedFrames_ - outFrames;
+          for (size_t k = 0; k < remain * kChannels; ++k) {
+            rateWorkBuf_[k] = rateWorkBuf_[outFrames * kChannels + k];
+          }
+          rateBufferedFrames_ = remain;
           ratePhase_ = 0.0;
           readFloats = outFrames * kChannels;
           if (!receiverMode_.load(std::memory_order_acquire) &&

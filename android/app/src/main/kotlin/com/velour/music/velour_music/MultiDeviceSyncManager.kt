@@ -855,6 +855,10 @@ class MultiDeviceSyncManager(
                     put("generation", trackGeneration.get())
                 })
                 if (nativeAudioEngine.isPlaying()) {
+                    // Drain any stale pre-join tap frames so newly connected receiver gets live audio immediately
+                    if (receiversById.values.count { it.accepted } == 1) {
+                        nativeAudioEngine.setHostTapEnabled(false)
+                    }
                     nativeAudioEngine.setHostTapEnabled(true)
                 }
                 val snap = lastPlaybackStateJson ?: if (nativeAudioEngine.isPlaying()) {
@@ -1604,9 +1608,13 @@ class MultiDeviceSyncManager(
         }, "DesiBeats-RecvTcp").apply { start() }
     }
 
+    private val receiverAudioPrimed = AtomicBoolean(false)
+
     private fun activateReceiverMediaPipeline() {
         stopPeerDiscoveryOnly() // Battery saving: stop scanning once connected to Host
-        nativeAudioEngine.enterReceiverMode(syncedPlaying.get())
+        receiverAudioPrimed.set(false)
+        // Enter receiver mode paused until initial TARGET_JITTER_PACKETS prefill arrives
+        nativeAudioEngine.enterReceiverMode(false)
         startReceiverUdpAndFeederThreads()
     }
 
@@ -1629,17 +1637,23 @@ class MultiDeviceSyncManager(
             jitterBuffer.resetForGeneration(gen)
             nativeAudioEngine.resetReceiverBuffer(posMs)
             scheduledStartHostUs.set(scheduledUs)
+            receiverAudioPrimed.set(false)
+            if (playing) {
+                nativeAudioEngine.setReceiverPlaying(false)
+            }
         }
 
         val prevPlaying = syncedPlaying.getAndSet(playing)
         if (playing) {
             if (!prevPlaying) {
                 scheduledStartHostUs.set(scheduledUs)
-                nativeAudioEngine.enterReceiverMode(true)
-            } else {
+                receiverAudioPrimed.set(false)
+                nativeAudioEngine.enterReceiverMode(false)
+            } else if (receiverAudioPrimed.get()) {
                 nativeAudioEngine.setReceiverPlaying(true)
             }
         } else {
+            receiverAudioPrimed.set(false)
             nativeAudioEngine.setReceiverPlaying(false)
         }
 
@@ -1745,7 +1759,8 @@ class MultiDeviceSyncManager(
                         }
                     }
 
-                    val allowConceal = nativeAudioEngine.getReceiverBufferedMs() < 35
+                    val currentBufMs = nativeAudioEngine.getReceiverBufferedMs()
+                    val allowConceal = receiverAudioPrimed.get() && currentBufMs < 20
                     val polled = jitterBuffer.pollNextOrConceal(
                         TARGET_JITTER_PACKETS,
                         allowConcealment = allowConceal
@@ -1764,15 +1779,24 @@ class MultiDeviceSyncManager(
                     )
                     fedPackets++
 
-                    // Regulate Receiver ring buffer watermark around ~80ms (deadband 50..130ms -> bit-exact 1.0x)
+                    // Only unpause AAudio playback once initial jitter packets have pre-filled C++ ringBuffer_
+                    if (syncedPlaying.get() && !receiverAudioPrimed.get()) {
+                        val primedMs = nativeAudioEngine.getReceiverBufferedMs()
+                        if (primedMs >= 55) {
+                            receiverAudioPrimed.set(true)
+                            nativeAudioEngine.setReceiverPlaying(true)
+                        }
+                    }
+
+                    // Regulate Receiver ring buffer watermark around ~80ms (deadband 30..130ms -> bit-exact 1.0x)
                     // Never clear/reset active audio buffer during normal playback and never chase zero-delay Host clock.
                     val recvBufMs = nativeAudioEngine.getReceiverBufferedMs()
                     val driftMs = recvBufMs - TARGET_JITTER_MS.toInt()
                     lastDriftMs.set(driftMs)
-                    if (fedPackets > 6) {
+                    if (receiverAudioPrimed.get() && fedPackets > 6) {
                         val ratio = when {
-                            recvBufMs in 50..130 -> 1.0f
-                            recvBufMs in 1..49 -> (1.0f - (50 - recvBufMs) * 0.00012f).coerceIn(0.994f, 1.0f)
+                            recvBufMs in 30..130 -> 1.0f
+                            recvBufMs in 1..29 -> (1.0f - (30 - recvBufMs) * 0.00015f).coerceIn(0.994f, 1.0f)
                             recvBufMs > 130 -> (1.0f + (recvBufMs - 130) * 0.00008f).coerceIn(1.0f, 1.008f)
                             else -> 1.0f
                         }

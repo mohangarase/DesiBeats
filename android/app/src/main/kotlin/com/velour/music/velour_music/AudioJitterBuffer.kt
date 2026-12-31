@@ -107,18 +107,18 @@ class AudioJitterBuffer(
 
         val earliest = queue.firstKey()
         val gap = earliest - nextExpectedSeq
-        // If C++ ring buffer still has ample audio, wait patiently for late Wi-Fi packets before concealing
-        if (!allowConcealment && gap in 1..4 && queue.size < maxQueuePackets - 4) {
+        // If C++ ring buffer still has audio cushion, wait patiently for late Wi-Fi packets before concealing
+        if (!allowConcealment && gap in 1..6 && queue.size < maxQueuePackets - 4) {
             return null
         }
-        // Otherwise wait up to 3 polls (~12ms) for slightly out-of-order packets before concealing
-        if (gap in 1..2 && queue.size < minBufferedPackets && gapWaitCount < 3) {
+        // Otherwise wait up to 4 polls (~16ms) for slightly out-of-order packets before concealing
+        if (gap in 1..2 && queue.size < minBufferedPackets && gapWaitCount < 4) {
             gapWaitCount++
             return null
         }
         gapWaitCount = 0
 
-        // Packet missing or stalled too long: bridge smoothly between prev tail and next packet head
+        // Packet missing or stalled too long: bridge forward cleanly between prev tail and next packet head
         val ref = queue[earliest] ?: return null
         lostPackets++
         nextExpectedSeq++
@@ -128,16 +128,15 @@ class AudioJitterBuffer(
         val next = ref.pcmInterleaved
         if (prev != null && prev.size >= 4 && next.size >= 4) {
             val prevFrames = prev.size / 2
-            val tailStart = prevFrames - 1
-            val bridgeCount = minOf(32, frames)
-            val prevLastL = prev[tailStart * 2].toFloat()
-            val prevLastR = prev[tailStart * 2 + 1].toFloat()
+            val bridgeCount = minOf(48, frames)
+            val prevLastL = prev[(prevFrames - 1) * 2].toFloat()
+            val prevLastR = prev[(prevFrames - 1) * 2 + 1].toFloat()
             val nextFirstL = next[0].toFloat()
             val nextFirstR = next[1].toFloat()
 
             for (i in 0 until frames) {
-                val srcIdx = (prevFrames - 1 - (i % prevFrames)).coerceIn(0, prevFrames - 1)
-                val env = 1.0f - (i.toFloat() / frames.toFloat()) * 0.45f
+                val srcIdx = i % prevFrames
+                val env = 1.0f - (i.toFloat() / frames.toFloat()) * 0.35f
                 var sampleL = prev[srcIdx * 2] * env
                 var sampleR = prev[srcIdx * 2 + 1] * env
                 if (i < bridgeCount) {

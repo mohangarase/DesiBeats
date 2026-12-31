@@ -65,8 +65,8 @@ class MultiDeviceSyncManager(
         const val CONTROL_PORT = 45890
         const val BEACON_PORT = 45891
         const val RECEIVER_UDP_PORT = 45892
-        private const val TARGET_JITTER_PACKETS = 6 // ~120ms @ 20ms/packet
-        private const val TARGET_JITTER_MS = 120L
+        private const val TARGET_JITTER_PACKETS = 4 // ~80ms @ 20ms/packet
+        private const val TARGET_JITTER_MS = 80L
     }
 
     private enum class Role { NONE, HOST, RECEIVER }
@@ -1292,9 +1292,14 @@ class MultiDeviceSyncManager(
                         continue
                     }
 
+                    val batchGen = trackGeneration.get()
                     var filledFrames = 0
                     val batchStartMs = System.currentTimeMillis()
                     while (hostRunning.get() && filledFrames < minBatchFrames) {
+                        if (trackGeneration.get() != batchGen) {
+                            filledFrames = 0
+                            break
+                        }
                         val need = chunkFrames - filledFrames
                         val got = nativeAudioEngine.readHostTapPcm16(tempBuf, need, posOut)
                         if (got > 0) {
@@ -1308,11 +1313,11 @@ class MultiDeviceSyncManager(
                             Thread.sleep(3)
                         }
                     }
-                    if (filledFrames <= 0) {
+                    if (filledFrames <= 0 || trackGeneration.get() != batchGen) {
                         continue
                     }
 
-                    val gen = trackGeneration.get()
+                    val gen = batchGen
                     if (gen != lastGen) {
                         adpcmState.reset()
                         lastGen = gen
@@ -1685,7 +1690,6 @@ class MultiDeviceSyncManager(
         receiverFeederThread = Thread({
             var diagCounter = 0
             var fedPackets = 0L
-            var consecutiveHighDrift = 0
             while (receiverRunning.get()) {
                 try {
                     if (!syncedPlaying.get()) {
@@ -1693,7 +1697,7 @@ class MultiDeviceSyncManager(
                         continue
                     }
 
-                    // Respect scheduled start timestamp only once local clock offset is calibrated
+                    // Respect scheduled start timestamp only at initial playback start
                     val isSyncedClock = clockSynced.get()
                     val estHostNowUs = nowMicros() + clockOffsetUs.get()
                     if (isSyncedClock) {
@@ -1702,6 +1706,9 @@ class MultiDeviceSyncManager(
                             val waitMs = ((schedUs - estHostNowUs) / 1000L).coerceIn(1L, 30L)
                             Thread.sleep(waitMs)
                             continue
+                        }
+                        if (schedUs != 0L) {
+                            scheduledStartHostUs.set(0L)
                         }
                     }
 
@@ -1719,35 +1726,19 @@ class MultiDeviceSyncManager(
                     )
                     fedPackets++
 
-                    var driftMs = 0
-                    if (isSyncedClock && fedPackets > 12) {
-                        val actualRecvPosMs = nativeAudioEngine.getPositionMs()
-                        val expectedHostPosMs = pkt.positionMs +
-                            ((estHostNowUs - pkt.hostTimestampUs) / 1000L)
-                        driftMs = (actualRecvPosMs - expectedHostPosMs).toInt()
-                        lastDriftMs.set(driftMs)
-
-                        val absDrift = abs(driftMs)
-                        when {
-                            absDrift <= 25 -> {
-                                consecutiveHighDrift = 0
-                                nativeAudioEngine.setDriftCorrectionRatio(1.0f)
-                            }
-                            absDrift <= 650 -> {
-                                consecutiveHighDrift = 0
-                                val ratio = (1.0f - driftMs * 0.00025f).coerceIn(0.985f, 1.015f)
-                                nativeAudioEngine.setDriftCorrectionRatio(ratio)
-                            }
-                            else -> {
-                                consecutiveHighDrift++
-                                if (consecutiveHighDrift >= 8) {
-                                    consecutiveHighDrift = 0
-                                    resyncCount.incrementAndGet()
-                                    nativeAudioEngine.resetReceiverBuffer(expectedHostPosMs.coerceAtLeast(0L))
-                                    nativeAudioEngine.setDriftCorrectionRatio(1.0f)
-                                }
-                            }
+                    // Regulate Receiver ring buffer watermark around ~80ms (deadband 50..130ms -> bit-exact 1.0x)
+                    // Never clear/reset active audio buffer during normal playback and never chase zero-delay Host clock.
+                    val recvBufMs = nativeAudioEngine.getReceiverBufferedMs()
+                    val driftMs = recvBufMs - TARGET_JITTER_MS.toInt()
+                    lastDriftMs.set(driftMs)
+                    if (fedPackets > 6) {
+                        val ratio = when {
+                            recvBufMs in 50..130 -> 1.0f
+                            recvBufMs in 1..49 -> (1.0f - (50 - recvBufMs) * 0.00012f).coerceIn(0.994f, 1.0f)
+                            recvBufMs > 130 -> (1.0f + (recvBufMs - 130) * 0.00008f).coerceIn(1.0f, 1.008f)
+                            else -> 1.0f
                         }
+                        nativeAudioEngine.setDriftCorrectionRatio(ratio)
                     } else {
                         nativeAudioEngine.setDriftCorrectionRatio(1.0f)
                     }

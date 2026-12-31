@@ -47,7 +47,7 @@ class PlayerProvider extends ChangeNotifier {
   })  : _nativeService = nativePlayerService,
         _storageService = storage {
     _initBackgroundBridge();
-    _initAudioBackends();
+    _backendInitFuture = _initAudioBackends();
   }
 
   static const String _kLastPlaybackKey = 'desibeats_last_playback_state_v1';
@@ -64,9 +64,11 @@ class PlayerProvider extends ChangeNotifier {
   StreamSubscription<Duration?>? _durationSub;
   StreamSubscription<NativePlayerEvent>? _nativeEventSub;
   Timer? _fallbackTimer;
+  Future<void>? _backendInitFuture;
   bool _useFallbackClock = false;
   bool _nativeBackendReady = false;
   bool _usingNativeDspForCurrentTrack = false;
+  bool _currentTrackSourcePrepared = false;
   String? _dspRoutingStatus;
 
   List<Song> _queue = const [];
@@ -93,6 +95,8 @@ class PlayerProvider extends ChangeNotifier {
   bool _crossfadeTriggeredForCurrent = false;
   int? _pendingGaplessNextIdx;
   int _lastPersistedPositionMs = -10000;
+  DateTime? _seekGuardUntil;
+  Duration? _pendingSeekTarget;
 
   bool _isPlaying = false;
   bool _isBuffering = false;
@@ -142,6 +146,7 @@ class PlayerProvider extends ChangeNotifier {
     _isPlaying = false;
     _isBuffering = false;
     _usingNativeDspForCurrentTrack = false;
+    _currentTrackSourcePrepared = false;
     final player = _audioPlayer;
     if (player != null && !_useFallbackClock) {
       try {
@@ -409,6 +414,7 @@ class PlayerProvider extends ChangeNotifier {
 
       _positionSub = player.positionStream.listen((pos) {
         if (_usingNativeDspForCurrentTrack) return;
+        if (_shouldIgnoreStalePosition(pos)) return;
         if ((pos - _position).abs() >= const Duration(milliseconds: 250)) {
           _position = pos;
           notifyListeners();
@@ -433,6 +439,18 @@ class PlayerProvider extends ChangeNotifier {
     }
   }
 
+  bool _shouldIgnoreStalePosition(Duration incoming) {
+    final until = _seekGuardUntil;
+    final target = _pendingSeekTarget;
+    if (until == null || target == null) return false;
+    if (DateTime.now().isAfter(until)) {
+      _seekGuardUntil = null;
+      _pendingSeekTarget = null;
+      return false;
+    }
+    return (incoming - target).abs() > const Duration(milliseconds: 1200);
+  }
+
   void _onNativeEvent(NativePlayerEvent evt) {
     if (!_usingNativeDspForCurrentTrack) return;
     switch (evt.event) {
@@ -448,7 +466,8 @@ class PlayerProvider extends ChangeNotifier {
         bool changed = false;
         if (posMs != null) {
           final nextPos = Duration(milliseconds: max(0, posMs));
-          if ((nextPos - _position).abs() >= const Duration(milliseconds: 200)) {
+          if (!_shouldIgnoreStalePosition(nextPos) &&
+              (nextPos - _position).abs() >= const Duration(milliseconds: 200)) {
             _position = nextPos;
             changed = true;
           }
@@ -627,6 +646,10 @@ class PlayerProvider extends ChangeNotifier {
       return false;
     }
     _autoResumeAttempted = true;
+    try {
+      await _backendInitFuture;
+    } catch (_) {}
+    if (hasTrack || isSyncPlaybackLocked) return false;
     final storage = _storageService;
     if (storage == null) return false;
     final raw = storage.getString(_kLastPlaybackKey);
@@ -675,6 +698,7 @@ class PlayerProvider extends ChangeNotifier {
       _position = clampedPos;
       _isPlaying = false;
       _isBuffering = false;
+      _currentTrackSourcePrepared = false;
 
       final uriString = targetSong.playbackUri;
       if (_nativeBackendReady &&
@@ -687,6 +711,7 @@ class PlayerProvider extends ChangeNotifier {
         );
         if (opened) {
           _usingNativeDspForCurrentTrack = true;
+          _currentTrackSourcePrepared = true;
           await _nativeService.setPlaybackSpeed(_playbackSpeed);
           if (clampedPos > Duration.zero) {
             await _nativeService.seekTo(clampedPos);
@@ -701,6 +726,7 @@ class PlayerProvider extends ChangeNotifier {
           if (clampedPos > Duration.zero) {
             await _audioPlayer!.seek(clampedPos);
           }
+          _currentTrackSourcePrepared = true;
         } catch (_) {}
       }
 
@@ -772,12 +798,14 @@ class PlayerProvider extends ChangeNotifier {
 
   Future<void> _loadAndPlayCurrent({
     SyncPlaybackCommandType hostSyncType = SyncPlaybackCommandType.trackInfo,
+    Duration initialPosition = Duration.zero,
   }) async {
     final song = currentSong;
     if (song == null) return;
 
     _errorMessage = null;
-    _position = Duration.zero;
+    _position = initialPosition > Duration.zero ? initialPosition : Duration.zero;
+    _currentTrackSourcePrepared = false;
     _gaplessPreloadedForCurrent = false;
     _crossfadeTriggeredForCurrent = false;
     _pendingGaplessNextIdx = null;
@@ -810,10 +838,14 @@ class PlayerProvider extends ChangeNotifier {
       await _audioPlayer?.stop();
       final started = await _nativeService.openAndPlay(uriString, autoPlay: true);
       if (started) {
+        if (initialPosition > Duration.zero) {
+          await _nativeService.seekTo(initialPosition);
+        }
         if (_playbackSpeed != 1.0) {
           await _nativeService.setPlaybackSpeed(_playbackSpeed);
         }
         _usingNativeDspForCurrentTrack = true;
+        _currentTrackSourcePrepared = true;
         _isBuffering = false;
         _dspRoutingStatus = 'DesiBeats C++17 DSP Engine (Active)';
         notifyListeners();
@@ -831,9 +863,13 @@ class PlayerProvider extends ChangeNotifier {
     if (player != null && !_useFallbackClock) {
       try {
         await player.setAudioSource(AudioSource.uri(Uri.parse(uriString)));
+        if (initialPosition > Duration.zero) {
+          await player.seek(initialPosition);
+        }
         if (_playbackSpeed != 1.0) {
           await player.setSpeed(_playbackSpeed);
         }
+        _currentTrackSourcePrepared = true;
         await player.play();
       } catch (e) {
         debugPrint('[NocturnePlayer] playback error: $e');
@@ -858,6 +894,13 @@ class PlayerProvider extends ChangeNotifier {
 
   Future<void> togglePlayPause() async {
     if (isSyncPlaybackLocked || !hasTrack) return;
+    if (!_isPlaying && !_currentTrackSourcePrepared) {
+      await _loadAndPlayCurrent(
+        initialPosition: _position,
+        hostSyncType: SyncPlaybackCommandType.resume,
+      );
+      return;
+    }
     if (_usingNativeDspForCurrentTrack && _nativeService != null) {
       if (_isPlaying) {
         await _nativeService.pause();
@@ -924,6 +967,8 @@ class PlayerProvider extends ChangeNotifier {
     final clampedMs = target.inMilliseconds.clamp(0, maxMs);
     final clamped = Duration(milliseconds: clampedMs);
     _position = clamped;
+    _pendingSeekTarget = clamped;
+    _seekGuardUntil = DateTime.now().add(const Duration(milliseconds: 550));
     notifyListeners();
     _syncBackgroundNotification();
     _emitHostSyncEvent(SyncPlaybackCommandType.seek);

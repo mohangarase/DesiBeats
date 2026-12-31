@@ -296,6 +296,11 @@ void main() {
       expect(sessionTwo.playbackSpeed, 1.25);
       expect(sessionTwo.isPlaying, isFalse);
 
+      // Tapping Play on restored track preserves 01:13 position and starts playback
+      await sessionTwo.togglePlayPause();
+      expect(sessionTwo.isPlaying, isTrue);
+      expect(sessionTwo.position, const Duration(seconds: 73));
+
       sessionTwo.dispose();
     });
   });

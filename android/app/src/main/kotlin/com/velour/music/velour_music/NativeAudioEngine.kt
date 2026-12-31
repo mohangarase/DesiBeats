@@ -281,6 +281,10 @@ class NativeAudioEngine(
         if (nativeHandle == 0L) return
         completionNotified = false
         nativeSeekTo(nativeHandle, positionMs)
+        if (tickerRunning) {
+            mainHandler.removeCallbacks(tickerRunnable)
+            mainHandler.postDelayed(tickerRunnable, 250L)
+        }
         emitStateSnapshot("state")
     }
 

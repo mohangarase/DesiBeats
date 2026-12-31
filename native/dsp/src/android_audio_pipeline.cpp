@@ -134,7 +134,7 @@ class AndroidAudioPipeline {
         hostTapRing_(kHostTapCapacityFloats),
         callbackScratch_(kMaxCallbackFrames * kChannels, 0.0f),
         crossfadeScratch_(kMaxCallbackFrames * kChannels, 0.0f),
-        rateScratch_(kMaxCallbackFrames * 3 * kChannels, 0.0f),
+        rateWorkBuf_((kMaxCallbackFrames * 3 + 16) * kChannels, 0.0f),
         openslFloatScratch_(1024 * kChannels, 0.0f),
         receiverConvScratch_(4096 * kChannels, 0.0f) {
     openslPcmBuffers_[0].assign(1024 * kChannels, 0);
@@ -318,6 +318,8 @@ class AndroidAudioPipeline {
 
   void seekTo(int64_t positionMs) {
     const int64_t clamped = std::max<int64_t>(0, positionMs);
+    seekBaseUs_.store(clamped * 1000LL, std::memory_order_release);
+    framesPlayedSinceSeek_.store(0, std::memory_order_release);
     {
       std::lock_guard<std::mutex> lock(cmdMutex_);
       cmdSeekMs_ = clamped;
@@ -376,10 +378,10 @@ class AndroidAudioPipeline {
   void setHostTapEnabled(bool enabled) noexcept {
     if (!enabled) {
       hostTapEnabled_.store(false, std::memory_order_release);
-      hostTapRing_.clear();
+      hostTapResetRequested_.store(true, std::memory_order_release);
       return;
     }
-    hostTapRing_.clear();
+    hostTapResetRequested_.store(true, std::memory_order_release);
     hostTapEnabled_.store(true, std::memory_order_release);
   }
 
@@ -387,8 +389,12 @@ class AndroidAudioPipeline {
     if (!dst || maxFrames <= 0 || !hostTapEnabled_.load(std::memory_order_acquire)) {
       return 0;
     }
-    const size_t wantedFloats = static_cast<size_t>(maxFrames * kChannels);
     float tmp[4096 * kChannels];
+    if (hostTapResetRequested_.exchange(false, std::memory_order_acq_rel)) {
+      // Drain stale pre-seek/pre-track samples purely from the SPSC consumer side
+      while (hostTapRing_.read(tmp, sizeof(tmp) / sizeof(tmp[0])) > 0) {}
+    }
+    const size_t wantedFloats = static_cast<size_t>(maxFrames * kChannels);
     const size_t capped = std::min(wantedFloats, sizeof(tmp) / sizeof(tmp[0]));
     const size_t gotFloats = hostTapRing_.read(tmp, capped);
     const int32_t frames = static_cast<int32_t>(gotFloats / kChannels);
@@ -435,7 +441,10 @@ class AndroidAudioPipeline {
     driftRatio_.store(1.0f, std::memory_order_release);
     playbackSpeed_.store(1.0f, std::memory_order_release);
     ratePhase_ = 0.0;
-    rateHasPrev_ = false;
+    rateBufferedFrames_ = 0;
+    rateWasActive_ = false;
+    recvResamplePhase_ = 0.0;
+    recvHasPrev_ = false;
     playing_.store(autoPlay, std::memory_order_release);
   }
 
@@ -446,7 +455,10 @@ class AndroidAudioPipeline {
     seekBaseUs_.store(std::max<int64_t>(0, positionMs) * 1000LL, std::memory_order_release);
     framesPlayedSinceSeek_.store(0, std::memory_order_release);
     ratePhase_ = 0.0;
-    rateHasPrev_ = false;
+    rateBufferedFrames_ = 0;
+    rateWasActive_ = false;
+    recvResamplePhase_ = 0.0;
+    recvHasPrev_ = false;
   }
 
   int32_t pushReceiverPcm16(
@@ -469,6 +481,8 @@ class AndroidAudioPipeline {
     constexpr float kInv32768 = 1.0f / 32768.0f;
 
     if (safeSrcSr == dstSr) {
+      recvResamplePhase_ = 0.0;
+      recvHasPrev_ = false;
       const size_t floatsCount = static_cast<size_t>(frameCount * kChannels);
       if (receiverConvScratch_.size() < floatsCount) {
         receiverConvScratch_.resize(floatsCount);
@@ -480,26 +494,31 @@ class AndroidAudioPipeline {
       return static_cast<int32_t>(written / kChannels);
     }
 
-    // Simple linear resample to hardware sample rate when device sample rates differ
-    const double ratio = static_cast<double>(dstSr) / static_cast<double>(safeSrcSr);
-    const int32_t outFrames = std::max(1, static_cast<int32_t>(std::floor(frameCount * ratio)));
-    const size_t outFloats = static_cast<size_t>(outFrames * kChannels);
-    if (receiverConvScratch_.size() < outFloats) {
-      receiverConvScratch_.resize(outFloats);
+    // Continuous-phase linear resample across packet boundaries when device rates differ
+    const double step = static_cast<double>(safeSrcSr) / static_cast<double>(dstSr);
+    receiverConvScratch_.clear();
+    if (!recvHasPrev_) {
+      recvPrevL_ = static_cast<float>(pcm[0]) * kInv32768;
+      recvPrevR_ = static_cast<float>(pcm[1]) * kInv32768;
+      recvHasPrev_ = true;
     }
-    for (int32_t i = 0; i < outFrames; ++i) {
-      const double srcPos = static_cast<double>(i) / ratio;
-      const int32_t idx0 = std::clamp(static_cast<int32_t>(srcPos), 0, frameCount - 1);
-      const int32_t idx1 = std::min(frameCount - 1, idx0 + 1);
-      const float frac = static_cast<float>(srcPos - idx0);
-      const float l0 = static_cast<float>(pcm[idx0 * 2]) * kInv32768;
-      const float r0 = static_cast<float>(pcm[idx0 * 2 + 1]) * kInv32768;
+    while (recvResamplePhase_ < static_cast<double>(frameCount - 1)) {
+      const int32_t idx0 = static_cast<int32_t>(std::floor(recvResamplePhase_));
+      const float frac = static_cast<float>(recvResamplePhase_ - static_cast<double>(idx0));
+      const float l0 = idx0 < 0 ? recvPrevL_ : static_cast<float>(pcm[idx0 * 2]) * kInv32768;
+      const float r0 = idx0 < 0 ? recvPrevR_ : static_cast<float>(pcm[idx0 * 2 + 1]) * kInv32768;
+      const int32_t idx1 = idx0 + 1;
       const float l1 = static_cast<float>(pcm[idx1 * 2]) * kInv32768;
       const float r1 = static_cast<float>(pcm[idx1 * 2 + 1]) * kInv32768;
-      receiverConvScratch_[i * 2] = l0 + (l1 - l0) * frac;
-      receiverConvScratch_[i * 2 + 1] = r0 + (r1 - r0) * frac;
+      receiverConvScratch_.push_back(l0 + (l1 - l0) * frac);
+      receiverConvScratch_.push_back(r0 + (r1 - r0) * frac);
+      recvResamplePhase_ += step;
     }
-    const size_t written = ringBuffer_.write(receiverConvScratch_.data(), outFloats);
+    recvResamplePhase_ -= static_cast<double>(frameCount);
+    recvPrevL_ = static_cast<float>(pcm[(frameCount - 1) * 2]) * kInv32768;
+    recvPrevR_ = static_cast<float>(pcm[(frameCount - 1) * 2 + 1]) * kInv32768;
+    if (receiverConvScratch_.empty()) return 0;
+    const size_t written = ringBuffer_.write(receiverConvScratch_.data(), receiverConvScratch_.size());
     return static_cast<int32_t>(written / kChannels);
   }
 
@@ -509,6 +528,11 @@ class AndroidAudioPipeline {
     driftRatio_.store(1.0f, std::memory_order_release);
     targetReceiverGain_.store(1.0f, std::memory_order_release);
     speakerChannelMode_.store(0, std::memory_order_release);
+    ratePhase_ = 0.0;
+    rateBufferedFrames_ = 0;
+    rateWasActive_ = false;
+    recvResamplePhase_ = 0.0;
+    recvHasPrev_ = false;
     ringBuffer_.clear();
   }
 
@@ -612,7 +636,21 @@ class AndroidAudioPipeline {
           2.2);
 
       if (std::abs(rate - 1.0) < 0.0005) {
-        readFloats = mainRing.read(dry, floatsNeeded);
+        size_t prefixFloats = 0;
+        if (rateWasActive_) {
+          rateWasActive_ = false;
+          ratePhase_ = 0.0;
+          if (rateBufferedFrames_ > 0) {
+            const size_t carryFrames = std::min(rateBufferedFrames_, static_cast<size_t>(safeFrames));
+            prefixFloats = carryFrames * kChannels;
+            std::memcpy(dry, rateWorkBuf_.data(), prefixFloats * sizeof(float));
+            rateBufferedFrames_ = 0;
+          }
+        }
+        const size_t ringGot = prefixFloats < floatsNeeded
+            ? mainRing.read(dry + prefixFloats, floatsNeeded - prefixFloats)
+            : 0;
+        readFloats = prefixFloats + ringGot;
         if (readFloats < floatsNeeded) {
           std::memset(dry + readFloats, 0, (floatsNeeded - readFloats) * sizeof(float));
           if (!receiverMode_.load(std::memory_order_acquire) &&
@@ -626,60 +664,63 @@ class AndroidAudioPipeline {
         const uint64_t framesAdvanced = static_cast<uint64_t>(readFloats / kChannels);
         framesPlayedSinceSeek_.fetch_add(framesAdvanced, std::memory_order_relaxed);
       } else {
-        // Wait-free variable-speed & drift-correction fractional resampler
-        const double maxPos = ratePhase_ + static_cast<double>(safeFrames - 1) * rate;
-        const int32_t neededSrcFrames = std::clamp(
-            static_cast<int32_t>(std::floor(maxPos)) + 2,
-            1,
-            kMaxCallbackFrames * 3);
-        const size_t wantedSrcFloats = static_cast<size_t>(neededSrcFrames * kChannels);
-        const size_t gotSrcFloats = mainRing.read(rateScratch_.data(), wantedSrcFloats);
-        const int32_t gotFrames = static_cast<int32_t>(gotSrcFloats / kChannels);
+        // Wait-free, phase-continuous fractional resampler (0.0 <= ratePhase_ < 1.0)
+        if (!rateWasActive_) {
+          rateWasActive_ = true;
+          ratePhase_ = 0.0;
+          rateBufferedFrames_ = 0;
+        }
+        const double maxP = ratePhase_ + static_cast<double>(safeFrames - 1) * rate;
+        const double nextP = ratePhase_ + static_cast<double>(safeFrames) * rate;
+        const size_t advFrames = static_cast<size_t>(std::floor(nextP));
+        const size_t maxIdx1 = static_cast<size_t>(std::floor(maxP)) + 1;
+        const size_t minRequired = std::max(advFrames, maxIdx1 + 1);
+        const size_t maxWorkFrames = rateWorkBuf_.size() / kChannels;
+        const size_t targetReadFrames = std::min(minRequired, maxWorkFrames);
+        if (rateBufferedFrames_ < targetReadFrames) {
+          const size_t wantFloats = (targetReadFrames - rateBufferedFrames_) * kChannels;
+          const size_t gotFloats = mainRing.read(
+              rateWorkBuf_.data() + rateBufferedFrames_ * kChannels,
+              wantFloats);
+          rateBufferedFrames_ += gotFloats / kChannels;
+        }
 
-        if (gotFrames > 0) {
-          if (!rateHasPrev_) {
-            ratePrevL_ = rateScratch_[0];
-            ratePrevR_ = rateScratch_[1];
-            rateHasPrev_ = true;
-          }
+        if (rateBufferedFrames_ >= targetReadFrames && targetReadFrames >= minRequired) {
           for (int32_t i = 0; i < safeFrames; ++i) {
             const double p = ratePhase_ + static_cast<double>(i) * rate;
-            int32_t idx0 = static_cast<int32_t>(std::floor(p));
-            const float frac = static_cast<float>(p - idx0);
-            float l0 = 0.0f;
-            float r0 = 0.0f;
-            float l1 = 0.0f;
-            float r1 = 0.0f;
-            if (idx0 < 0) {
-              l0 = ratePrevL_;
-              r0 = ratePrevR_;
-            } else if (idx0 < gotFrames) {
-              l0 = rateScratch_[idx0 * 2];
-              r0 = rateScratch_[idx0 * 2 + 1];
-            }
-            const int32_t idx1 = idx0 + 1;
-            if (idx1 < 0) {
-              l1 = ratePrevL_;
-              r1 = ratePrevR_;
-            } else if (idx1 < gotFrames) {
-              l1 = rateScratch_[idx1 * 2];
-              r1 = rateScratch_[idx1 * 2 + 1];
-            } else {
-              l1 = l0;
-              r1 = r0;
-            }
+            const size_t idx0 = static_cast<size_t>(std::floor(p));
+            const size_t idx1 = idx0 + 1;
+            const float frac = static_cast<float>(p - static_cast<double>(idx0));
+            const float l0 = rateWorkBuf_[idx0 * 2];
+            const float r0 = rateWorkBuf_[idx0 * 2 + 1];
+            const float l1 = rateWorkBuf_[idx1 * 2];
+            const float r1 = rateWorkBuf_[idx1 * 2 + 1];
             dry[i * 2] = l0 + (l1 - l0) * frac;
             dry[i * 2 + 1] = r0 + (r1 - r0) * frac;
           }
-          const double nextPhase =
-              ratePhase_ + static_cast<double>(safeFrames) * rate - static_cast<double>(gotFrames);
-          ratePhase_ = std::clamp(nextPhase, -1.0, 1.0);
-          ratePrevL_ = rateScratch_[(gotFrames - 1) * 2];
-          ratePrevR_ = rateScratch_[(gotFrames - 1) * 2 + 1];
-          framesPlayedSinceSeek_.fetch_add(static_cast<uint64_t>(gotFrames), std::memory_order_relaxed);
+          ratePhase_ = nextP - static_cast<double>(advFrames);
+          const size_t remain = rateBufferedFrames_ - advFrames;
+          for (size_t k = 0; k < remain * kChannels; ++k) {
+            rateWorkBuf_[k] = rateWorkBuf_[advFrames * kChannels + k];
+          }
+          rateBufferedFrames_ = remain;
+          framesPlayedSinceSeek_.fetch_add(static_cast<uint64_t>(advFrames), std::memory_order_relaxed);
           readFloats = floatsNeeded;
         } else {
-          std::memset(dry, 0, floatsNeeded * sizeof(float));
+          const size_t outFrames = std::min(static_cast<size_t>(safeFrames), rateBufferedFrames_);
+          if (outFrames > 0) {
+            std::memcpy(dry, rateWorkBuf_.data(), outFrames * kChannels * sizeof(float));
+          }
+          if (outFrames < static_cast<size_t>(safeFrames)) {
+            std::memset(
+                dry + outFrames * kChannels,
+                0,
+                (static_cast<size_t>(safeFrames) - outFrames) * kChannels * sizeof(float));
+          }
+          framesPlayedSinceSeek_.fetch_add(static_cast<uint64_t>(outFrames), std::memory_order_relaxed);
+          rateBufferedFrames_ = 0;
+          ratePhase_ = 0.0;
+          readFloats = outFrames * kChannels;
           if (!receiverMode_.load(std::memory_order_acquire) &&
               decoderEof_.load(std::memory_order_acquire) &&
               mainRing.availableRead() == 0 &&
@@ -818,9 +859,9 @@ class AndroidAudioPipeline {
 
     const int32_t sr = std::max(8000, aaudio_.streamGetSampleRate(nextStream));
     const int32_t burst = std::max(64, aaudio_.streamGetFramesPerBurst(nextStream));
-    // Double-burst buffer minimizes glitches while keeping low latency
+    // Cushion of 6 bursts (~40ms) prevents XRun micro-stutters during UI/Wi-Fi/background load
     const int32_t capacity = aaudio_.streamGetBufferCapacityInFrames(nextStream);
-    const int32_t targetBuf = std::min(capacity, burst * 2);
+    const int32_t targetBuf = std::min(capacity, std::max(burst * 6, 1920));
     if (targetBuf > 0) {
       aaudio_.streamSetBufferSizeInFrames(nextStream, targetBuf);
     }
@@ -1351,7 +1392,7 @@ class AndroidAudioPipeline {
   desibeats::LockFreePcmRingBuffer hostTapRing_;
   std::vector<float> callbackScratch_;
   std::vector<float> crossfadeScratch_;
-  std::vector<float> rateScratch_;
+  std::vector<float> rateWorkBuf_;
 
   AAudioApi aaudio_{};
   bool aaudioLoaded_{false};
@@ -1378,6 +1419,7 @@ class AndroidAudioPipeline {
   std::atomic<bool> receiverMode_{false};
   std::atomic<bool> decoderIdle_{true};
   std::atomic<bool> hostTapEnabled_{false};
+  std::atomic<bool> hostTapResetRequested_{false};
   std::atomic<bool> gaplessEnabled_{true};
 
   std::atomic<int32_t> activeDeckIndex_{0};
@@ -1391,9 +1433,12 @@ class AndroidAudioPipeline {
   std::atomic<float> playbackSpeed_{1.0f};
   std::atomic<float> driftRatio_{1.0f};
   double ratePhase_{0.0};
-  float ratePrevL_{0.0f};
-  float ratePrevR_{0.0f};
-  bool rateHasPrev_{false};
+  size_t rateBufferedFrames_{0};
+  bool rateWasActive_{false};
+  double recvResamplePhase_{0.0};
+  float recvPrevL_{0.0f};
+  float recvPrevR_{0.0f};
+  bool recvHasPrev_{false};
 
   std::atomic<int64_t> durationMs_{0};
   std::atomic<int64_t> seekBaseUs_{0};

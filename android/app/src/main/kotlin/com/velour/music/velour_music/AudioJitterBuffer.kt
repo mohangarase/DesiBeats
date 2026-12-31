@@ -111,18 +111,40 @@ class AudioJitterBuffer(
         }
         gapWaitCount = 0
 
-        // Packet missing or stalled too long: emit smooth fade concealment for 1 slot
+        // Packet missing or stalled too long: bridge smoothly between prev tail and next packet head
         val ref = queue[earliest] ?: return null
         lostPackets++
         nextExpectedSeq++
-        val concealedPcm = ShortArray(ref.frameCount * 2)
+        val frames = ref.frameCount
+        val concealedPcm = ShortArray(frames * 2)
         val prev = lastTailPcm
-        if (prev != null && prev.size == concealedPcm.size) {
-            for (i in 0 until ref.frameCount) {
-                val decay = 1.0f - (i.toFloat() / ref.frameCount.toFloat()) * 0.7f
-                concealedPcm[i * 2] = (prev[i * 2] * decay).toInt().coerceIn(-32768, 32767).toShort()
-                concealedPcm[i * 2 + 1] =
-                    (prev[i * 2 + 1] * decay).toInt().coerceIn(-32768, 32767).toShort()
+        val next = ref.pcmInterleaved
+        if (prev != null && prev.size >= 4 && next.size >= 4) {
+            val prevFrames = prev.size / 2
+            val tailStart = prevFrames - 1
+            val bridgeCount = minOf(32, frames)
+            val prevLastL = prev[tailStart * 2].toFloat()
+            val prevLastR = prev[tailStart * 2 + 1].toFloat()
+            val nextFirstL = next[0].toFloat()
+            val nextFirstR = next[1].toFloat()
+
+            for (i in 0 until frames) {
+                val srcIdx = (prevFrames - 1 - (i % prevFrames)).coerceIn(0, prevFrames - 1)
+                val env = 1.0f - (i.toFloat() / frames.toFloat()) * 0.45f
+                var sampleL = prev[srcIdx * 2] * env
+                var sampleR = prev[srcIdx * 2 + 1] * env
+                if (i < bridgeCount) {
+                    val alpha = i.toFloat() / bridgeCount.toFloat()
+                    sampleL = prevLastL * (1.0f - alpha) + sampleL * alpha
+                    sampleR = prevLastR * (1.0f - alpha) + sampleR * alpha
+                }
+                if (i >= frames - bridgeCount) {
+                    val beta = (i - (frames - bridgeCount) + 1).toFloat() / bridgeCount.toFloat()
+                    sampleL = sampleL * (1.0f - beta) + nextFirstL * beta
+                    sampleR = sampleR * (1.0f - beta) + nextFirstR * beta
+                }
+                concealedPcm[i * 2] = sampleL.toInt().coerceIn(-32768, 32767).toShort()
+                concealedPcm[i * 2 + 1] = sampleR.toInt().coerceIn(-32768, 32767).toShort()
             }
             lastTailPcm = concealedPcm
         }

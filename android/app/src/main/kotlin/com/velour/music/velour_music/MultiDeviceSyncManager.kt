@@ -1782,7 +1782,7 @@ class MultiDeviceSyncManager(
                     // Only unpause AAudio playback once initial jitter packets have pre-filled C++ ringBuffer_
                     if (syncedPlaying.get() && !receiverAudioPrimed.get()) {
                         val primedMs = nativeAudioEngine.getReceiverBufferedMs()
-                        if (primedMs >= 55) {
+                        if (primedMs >= 64) {
                             receiverAudioPrimed.set(true)
                             nativeAudioEngine.setReceiverPlaying(true)
                         }

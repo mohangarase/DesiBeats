@@ -468,6 +468,7 @@ class AndroidAudioPipeline {
   }
 
   void enterReceiverMode(bool autoPlay) {
+    playing_.store(false, std::memory_order_release);
     {
       std::lock_guard<std::mutex> lock(cmdMutex_);
       cmdStop_ = true;
@@ -482,28 +483,35 @@ class AndroidAudioPipeline {
         queuedNextFd_ = -1;
       }
     }
-    crossfadeRemainingFrames_.store(0, std::memory_order_release);
-    activeDeckIndex_.store(0, std::memory_order_release);
-    crossfadeRing_.clear();
     decoderIdle_.store(false, std::memory_order_release);
     receiverMode_.store(true, std::memory_order_release);
     cmdCv_.notify_all();
-    // Wait briefly so decoder thread finishes touching ringBuffer_ before receiver writes
-    for (int i = 0; i < 40 && !decoderIdle_.load(std::memory_order_acquire); ++i) {
+    // Wait until decoder thread finishes releasing any file codec and stops touching ringBuffer_
+    for (int i = 0; i < 60 && !decoderIdle_.load(std::memory_order_acquire); ++i) {
       std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
-    ringBuffer_.clear();
-    seekBaseUs_.store(0, std::memory_order_release);
-    framesPlayedSinceSeek_.store(0, std::memory_order_release);
-    completed_.store(false, std::memory_order_release);
-    decoderEof_.store(false, std::memory_order_release);
-    driftRatio_.store(1.0f, std::memory_order_release);
-    playbackSpeed_.store(1.0f, std::memory_order_release);
-    ratePhase_ = 0.0;
-    rateBufferedFrames_ = 0;
-    rateWasActive_ = false;
-    recvResamplePhase_ = 0.0;
-    recvHasPrev_ = false;
+    {
+      std::lock_guard<std::mutex> pushLock(receiverPushMutex_);
+      crossfadeRemainingFrames_.store(0, std::memory_order_release);
+      activeDeckIndex_.store(0, std::memory_order_release);
+      writeDeckIndex_.store(0, std::memory_order_release);
+      crossfadeRing_.clear();
+      ringBuffer_.clear();
+      seekBaseUs_.store(0, std::memory_order_release);
+      framesPlayedSinceSeek_.store(0, std::memory_order_release);
+      completed_.store(false, std::memory_order_release);
+      decoderEof_.store(false, std::memory_order_release);
+      driftRatio_.store(1.0f, std::memory_order_release);
+      playbackSpeed_.store(1.0f, std::memory_order_release);
+      ratePhase_ = 0.0;
+      rateBufferedFrames_ = 0;
+      rateWasActive_ = false;
+      recvResamplePhase_ = 0.0;
+      recvHasPrev_ = false;
+      lastDryL_ = 0.0f;
+      lastDryR_ = 0.0f;
+      inUnderrun_ = false;
+    }
     playing_.store(autoPlay, std::memory_order_release);
   }
 
@@ -582,17 +590,24 @@ class AndroidAudioPipeline {
   }
 
   void exitReceiverMode() {
-    receiverMode_.store(false, std::memory_order_release);
     playing_.store(false, std::memory_order_release);
-    driftRatio_.store(1.0f, std::memory_order_release);
-    targetReceiverGain_.store(1.0f, std::memory_order_release);
-    speakerChannelMode_.store(0, std::memory_order_release);
-    ratePhase_ = 0.0;
-    rateBufferedFrames_ = 0;
-    rateWasActive_ = false;
-    recvResamplePhase_ = 0.0;
-    recvHasPrev_ = false;
-    ringBuffer_.clear();
+    receiverMode_.store(false, std::memory_order_release);
+    {
+      std::lock_guard<std::mutex> pushLock(receiverPushMutex_);
+      driftRatio_.store(1.0f, std::memory_order_release);
+      targetReceiverGain_.store(1.0f, std::memory_order_release);
+      speakerChannelMode_.store(0, std::memory_order_release);
+      ratePhase_ = 0.0;
+      rateBufferedFrames_ = 0;
+      rateWasActive_ = false;
+      recvResamplePhase_ = 0.0;
+      recvHasPrev_ = false;
+      lastDryL_ = 0.0f;
+      lastDryR_ = 0.0f;
+      inUnderrun_ = false;
+      ringBuffer_.clear();
+    }
+    cmdCv_.notify_all();
   }
 
   int32_t receiverBufferedMs() const noexcept {
@@ -841,6 +856,39 @@ class AndroidAudioPipeline {
         }
       }
 
+      // Smooth underrun edges (0.67ms ramp) so rare network dropouts never step-click into silence or back
+      if (readFloats < floatsNeeded) {
+        const size_t validFrames = readFloats / kChannels;
+        const size_t missingFrames = static_cast<size_t>(safeFrames) - validFrames;
+        const float tailL = validFrames > 0 ? dry[(validFrames - 1) * 2] : lastDryL_;
+        const float tailR = validFrames > 0 ? dry[(validFrames - 1) * 2 + 1] : lastDryR_;
+        if (tailL != 0.0f || tailR != 0.0f) {
+          const size_t rampFrames = std::min<size_t>(missingFrames, 32);
+          for (size_t j = 0; j < rampFrames; ++j) {
+            const float fade = static_cast<float>(rampFrames - 1 - j) / static_cast<float>(rampFrames);
+            dry[(validFrames + j) * 2] = tailL * fade;
+            dry[(validFrames + j) * 2 + 1] = tailR * fade;
+          }
+        }
+        lastDryL_ = 0.0f;
+        lastDryR_ = 0.0f;
+        inUnderrun_ = true;
+      } else {
+        if (inUnderrun_) {
+          const size_t fadeInFrames = std::min<size_t>(static_cast<size_t>(safeFrames), 32);
+          for (size_t j = 0; j < fadeInFrames; ++j) {
+            const float fade = static_cast<float>(j) / static_cast<float>(fadeInFrames);
+            dry[j * 2] *= fade;
+            dry[j * 2 + 1] *= fade;
+          }
+          inUnderrun_ = false;
+        }
+        if (floatsNeeded >= 2) {
+          lastDryL_ = dry[floatsNeeded - 2];
+          lastDryR_ = dry[floatsNeeded - 1];
+        }
+      }
+
       // Gapless seamless boundary tracking: resets position & bumps notification counter cleanly
       if (gaplessPendingBoundaryFrames_.load(std::memory_order_acquire) > 0) {
         const uint64_t adv = static_cast<uint64_t>(readFloats / kChannels);
@@ -869,6 +917,9 @@ class AndroidAudioPipeline {
       }
     } else {
       std::memset(dry, 0, floatsNeeded * sizeof(float));
+      lastDryL_ = 0.0f;
+      lastDryR_ = 0.0f;
+      inUnderrun_ = false;
     }
 
     const float targetDuck = targetDuckGain_.load(std::memory_order_relaxed);
@@ -1195,7 +1246,11 @@ class AndroidAudioPipeline {
 
       {
         std::unique_lock<std::mutex> lock(cmdMutex_);
-        if (!cmdLoad_ && !cmdStop_ && cmdSeekMs_ < 0 &&
+        if (receiverMode_.load(std::memory_order_acquire)) {
+          if (!cmdLoad_ && !cmdStop_ && cmdSeekMs_ < 0) {
+            cmdCv_.wait_for(lock, std::chrono::milliseconds(150));
+          }
+        } else if (!cmdLoad_ && !cmdStop_ && cmdSeekMs_ < 0 &&
             (!codec || outputEos || writeRing().availableWrite() < 4096)) {
           cmdCv_.wait_for(lock, std::chrono::milliseconds(15));
         }
@@ -1223,14 +1278,18 @@ class AndroidAudioPipeline {
 
       if (shuttingDown_.load(std::memory_order_acquire)) break;
 
-      if (doStop) {
-        releaseSource(true);
+      if (receiverMode_.load(std::memory_order_acquire)) {
+        // Close any lingering local media decoder WITHOUT wiping receiverMode_'s ringBuffer_.
+        if (doStop || !decoderIdle_.load(std::memory_order_relaxed) ||
+            extractor != nullptr || codec != nullptr || activeFd >= 0) {
+          releaseSource(false);
+          decoderIdle_.store(true, std::memory_order_release);
+        }
+        continue;
       }
 
-      if (receiverMode_.load(std::memory_order_acquire)) {
+      if (doStop) {
         releaseSource(true);
-        decoderIdle_.store(true, std::memory_order_release);
-        continue;
       }
       decoderIdle_.store(false, std::memory_order_release);
 
@@ -1562,6 +1621,9 @@ class AndroidAudioPipeline {
   float recvPrevL_{0.0f};
   float recvPrevR_{0.0f};
   bool recvHasPrev_{false};
+  float lastDryL_{0.0f};
+  float lastDryR_{0.0f};
+  bool inUnderrun_{false};
 
   std::atomic<int64_t> durationMs_{0};
   std::atomic<int64_t> seekBaseUs_{0};

@@ -85,7 +85,8 @@ class AudioJitterBuffer(
     @Synchronized
     fun pollNextOrConceal(
         minBufferedPackets: Int,
-        allowConcealment: Boolean = true
+        allowConcealment: Boolean = true,
+        hasAudioCushion: Boolean = !allowConcealment
     ): PollResult? {
         if (queue.isEmpty()) return null
         if (nextExpectedSeq < 0L) {
@@ -107,16 +108,25 @@ class AudioJitterBuffer(
 
         val earliest = queue.firstKey()
         val gap = earliest - nextExpectedSeq
-        // If C++ ring buffer still has audio cushion, wait patiently for late Wi-Fi packets before concealing
-        if (!allowConcealment && gap in 1..6 && queue.size < maxQueuePackets - 4) {
+        // If C++ ring buffer already has >=20ms audio cushion, wait patiently for late Wi-Fi packets before concealing
+        if (hasAudioCushion && gap in 1..6 && queue.size < maxQueuePackets - 4) {
             return null
         }
-        // Otherwise wait up to 4 polls (~16ms) for slightly out-of-order packets before concealing
-        if (gap in 1..2 && queue.size < minBufferedPackets && gapWaitCount < 4) {
+        // Otherwise wait up to 4 polls (~16ms) for slightly out-of-order packets
+        if (gap in 1..4 && queue.size < minBufferedPackets && gapWaitCount < 4) {
             gapWaitCount++
             return null
         }
         gapWaitCount = 0
+
+        // During startup prefill (AAudio still paused & !allowConcealment), advance cleanly to next real packet
+        if (!allowConcealment) {
+            lostPackets += gap.coerceAtLeast(1L)
+            val pkt = queue.remove(earliest) ?: return null
+            nextExpectedSeq = earliest + 1L
+            lastTailPcm = pkt.pcmInterleaved
+            return PollResult(packet = pkt, concealed = false)
+        }
 
         // Packet missing or stalled too long: bridge forward cleanly between prev tail and next packet head
         val ref = queue[earliest] ?: return null

@@ -512,6 +512,7 @@ class AndroidAudioPipeline {
       lastDryR_ = 0.0f;
       inUnderrun_ = false;
     }
+    LOGI("enterReceiverMode(autoPlay=%d) receiverMode=1", autoPlay ? 1 : 0);
     playing_.store(autoPlay, std::memory_order_release);
   }
 

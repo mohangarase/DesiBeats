@@ -844,8 +844,13 @@ class MultiDeviceSyncManager(
         if (role.get() == Role.HOST.ordinal) {
             val pending = pendingIncomingRequests.remove(requestId) ?: return
             if (accept) {
-                pending.accepted = true
-                receiversById[pending.peerId] = pending
+                if (nativeAudioEngine.isPlaying()) {
+                    // Drain any stale pre-join tap frames BEFORE enabling UDP stream to this receiver
+                    if (receiversById.values.none { it.accepted }) {
+                        nativeAudioEngine.setHostTapEnabled(false)
+                    }
+                    nativeAudioEngine.setHostTapEnabled(true)
+                }
                 sendJson(pending.writer, JSONObject().apply {
                     put("type", "JOIN_RESPONSE")
                     put("requestId", requestId)
@@ -854,13 +859,6 @@ class MultiDeviceSyncManager(
                     put("hostName", localDeviceName)
                     put("generation", trackGeneration.get())
                 })
-                if (nativeAudioEngine.isPlaying()) {
-                    // Drain any stale pre-join tap frames so newly connected receiver gets live audio immediately
-                    if (receiversById.values.count { it.accepted } == 1) {
-                        nativeAudioEngine.setHostTapEnabled(false)
-                    }
-                    nativeAudioEngine.setHostTapEnabled(true)
-                }
                 val snap = lastPlaybackStateJson ?: if (nativeAudioEngine.isPlaying()) {
                     val hostNowUs = nowMicros()
                     JSONObject().apply {
@@ -885,6 +883,9 @@ class MultiDeviceSyncManager(
                         put("scheduledAtHostUs", nowMicros() + TARGET_JITTER_MS * 1000L)
                     })
                 }
+                pending.accepted = true
+                receiversById[pending.peerId] = pending
+                android.util.Log.i("DesiBeatsSync", "HOST accepted ${pending.deviceName} (${pending.udpAddress.hostAddress}:${pending.udpPort}) isPlaying=${nativeAudioEngine.isPlaying()}")
                 emitConnectedReceivers()
             } else {
                 sendJson(pending.writer, JSONObject().apply {
@@ -1375,6 +1376,9 @@ class MultiDeviceSyncManager(
                         val dp = DatagramPacket(packetBytes, len, client.udpAddress, client.udpPort)
                         sock.send(dp)
                     }
+                    if (seq % 200 == 0) {
+                        android.util.Log.i("DesiBeatsSync", "HOST sent udp seq=$seq frames=$filledFrames sr=$sr receivers=${activeReceivers.size}")
+                    }
                 } catch (e: Throwable) {
                     if (hostRunning.get()) {
                         android.util.Log.w("DesiBeatsSync", "Host UDP audio send error: ${e.message}")
@@ -1624,6 +1628,7 @@ class MultiDeviceSyncManager(
         val posMs = msg.optLong("positionMs", 0L)
         val durMs = msg.optLong("durationMs", 0L)
         val playing = msg.optBoolean("isPlaying", false)
+        android.util.Log.i("DesiBeatsSync", "RECV cmd=$type playing=$playing gen=$gen pos=$posMs clockSynced=${clockSynced.get()}")
         val speed = msg.optDouble("playbackSpeed", 1.0).toFloat().coerceIn(0.5f, 2.0f)
         val hostTsUs = msg.optLong("hostTimestampUs", nowMicros() + clockOffsetUs.get())
         val scheduledUs = msg.optLong("scheduledAtHostUs", hostTsUs)
@@ -1703,31 +1708,39 @@ class MultiDeviceSyncManager(
         if (receiverUdpSocket != null) return
         receiverUdpThread = Thread({
             try {
+                // Bind to wildcard 0.0.0.0 so incoming UDP packets work across Hotspot (wlan0) AND Wi-Fi Direct (p2p0)
                 val sock = DatagramSocket(null).apply {
                     reuseAddress = true
                     receiveBufferSize = 256 * 1024
                     bind(InetSocketAddress(RECEIVER_UDP_PORT))
                 }
-                findWifiNetwork()?.let { net ->
-                    runCatching { net.bindSocket(sock) }
-                }
                 receiverUdpSocket = sock
+                android.util.Log.i("DesiBeatsSync", "RECV UDP listening on *:$RECEIVER_UDP_PORT sessionHash=$sessionHash")
                 val buf = ByteArray(2048)
                 val dp = DatagramPacket(buf, buf.size)
+                var rxOkCount = 0L
                 while (receiverRunning.get() && !sock.isClosed) {
                     sock.receive(dp)
                     val decoded = AudioSyncPacketCodec.decodePacket(dp.data, dp.length, sessionHash)
                     if (decoded == null) {
                         diagRecorder.recordUdpDecodeFailure()
                         if (decodeErrorCount.incrementAndGet() % 25 == 1) {
+                            android.util.Log.w("DesiBeatsSync", "RECV UDP decode failed len=${dp.length} from=${dp.address?.hostAddress} expectedHash=$sessionHash")
                             emitError("DECODE_ERROR", "Malformed or corrupted UDP audio packet dropped")
                         }
                         continue
                     }
+                    rxOkCount++
+                    if (rxOkCount == 1L || rxOkCount % 200L == 0L) {
+                        android.util.Log.i("DesiBeatsSync", "RECV udp ok #$rxOkCount seq=${decoded.sequence} frames=${decoded.frameCount} sr=${decoded.sampleRate} primed=${receiverAudioPrimed.get()} syncedPlaying=${syncedPlaying.get()}")
+                    }
                     diagRecorder.recordUdpPacketArrival(decoded.sequence)
                     jitterBuffer.offer(decoded)
                 }
-            } catch (_: Throwable) {
+            } catch (e: Throwable) {
+                if (receiverRunning.get()) {
+                    android.util.Log.w("DesiBeatsSync", "RECV UDP thread error: ${e.message}")
+                }
             }
         }, "DesiBeats-RecvUdp").apply {
             priority = Thread.MAX_PRIORITY
@@ -1760,10 +1773,13 @@ class MultiDeviceSyncManager(
                     }
 
                     val currentBufMs = nativeAudioEngine.getReceiverBufferedMs()
-                    val allowConceal = receiverAudioPrimed.get() && currentBufMs < 20
+                    val primed = receiverAudioPrimed.get()
+                    val allowConceal = primed && currentBufMs < 20
+                    val hasCushion = primed && currentBufMs >= 20
                     val polled = jitterBuffer.pollNextOrConceal(
                         TARGET_JITTER_PACKETS,
-                        allowConcealment = allowConceal
+                        allowConcealment = allowConceal,
+                        hasAudioCushion = hasCushion
                     )
                     if (polled == null) {
                         Thread.sleep(4)
@@ -1771,7 +1787,7 @@ class MultiDeviceSyncManager(
                     }
                     val pkt = polled.packet
                     diagRecorder.recordReceiverPostAdpcm(pkt.pcmInterleaved, pkt.frameCount, polled.concealed)
-                    nativeAudioEngine.pushReceiverPcm16(
+                    val pushedFrames = nativeAudioEngine.pushReceiverPcm16(
                         pcm = pkt.pcmInterleaved,
                         frameCount = pkt.frameCount,
                         srcSampleRate = pkt.sampleRate,
@@ -1782,9 +1798,10 @@ class MultiDeviceSyncManager(
                     // Only unpause AAudio playback once initial jitter packets have pre-filled C++ ringBuffer_
                     if (syncedPlaying.get() && !receiverAudioPrimed.get()) {
                         val primedMs = nativeAudioEngine.getReceiverBufferedMs()
-                        if (primedMs >= 64) {
+                        if (primedMs >= 52) {
                             receiverAudioPrimed.set(true)
                             nativeAudioEngine.setReceiverPlaying(true)
+                            android.util.Log.i("DesiBeatsSync", "RECV primed ($primedMs ms, pushed=$pushedFrames, fedPackets=$fedPackets) -> AAudio playing!")
                         }
                     }
 

@@ -10,6 +10,7 @@ class AppSettings {
     this.nowPlayingVisualizerStyle = 'circularHalo',
     this.nowPlayingStageMode = 'album',
     this.funnyVisualScene = 'randomMix',
+    this.funnyEqStyle = 'crazyDance',
   });
 
   final bool autoplayQueue;
@@ -22,6 +23,7 @@ class AppSettings {
   final String nowPlayingVisualizerStyle;
   final String nowPlayingStageMode;
   final String funnyVisualScene;
+  final String funnyEqStyle;
 
   AppSettings copyWith({
     bool? autoplayQueue,
@@ -34,6 +36,7 @@ class AppSettings {
     String? nowPlayingVisualizerStyle,
     String? nowPlayingStageMode,
     String? funnyVisualScene,
+    String? funnyEqStyle,
   }) {
     return AppSettings(
       autoplayQueue: autoplayQueue ?? this.autoplayQueue,
@@ -49,6 +52,7 @@ class AppSettings {
           nowPlayingVisualizerStyle ?? this.nowPlayingVisualizerStyle,
       nowPlayingStageMode: nowPlayingStageMode ?? this.nowPlayingStageMode,
       funnyVisualScene: funnyVisualScene ?? this.funnyVisualScene,
+      funnyEqStyle: funnyEqStyle ?? this.funnyEqStyle,
     );
   }
 
@@ -63,6 +67,7 @@ class AppSettings {
         'nowPlayingVisualizerStyle': nowPlayingVisualizerStyle,
         'nowPlayingStageMode': nowPlayingStageMode,
         'funnyVisualScene': funnyVisualScene,
+        'funnyEqStyle': funnyEqStyle,
       };
 
   factory AppSettings.fromMap(Map<String, dynamic> map) {
@@ -86,6 +91,7 @@ class AppSettings {
           map['nowPlayingVisualizerStyle'] as String? ?? 'circularHalo',
       nowPlayingStageMode: stageMode,
       funnyVisualScene: map['funnyVisualScene'] as String? ?? 'randomMix',
+      funnyEqStyle: map['funnyEqStyle'] as String? ?? 'crazyDance',
     );
   }
 }

@@ -88,4 +88,11 @@ class SettingsProvider extends ChangeNotifier {
     await _storage.saveSettings(_settings);
     notifyListeners();
   }
+
+  Future<void> setFunnyEqStyle(String styleName) async {
+    if (_settings.funnyEqStyle == styleName) return;
+    _settings = _settings.copyWith(funnyEqStyle: styleName);
+    await _storage.saveSettings(_settings);
+    notifyListeners();
+  }
 }

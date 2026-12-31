@@ -11,11 +11,13 @@ import 'package:velour_music/dsp/models/audio_device_profile.dart';
 import 'package:velour_music/dsp/models/dsp_models.dart';
 import 'package:velour_music/dsp/models/dsp_presets.dart';
 import 'package:velour_music/features/equalizer/dsp_studio_screen.dart';
+import 'package:velour_music/features/equalizer/widgets/funny_eq_view.dart';
 import 'package:velour_music/features/player/mini_player.dart';
 import 'package:velour_music/features/player/widgets/audio_visualizer_view.dart';
 import 'package:velour_music/features/player/widgets/funny_visuals_view.dart';
 import 'package:velour_music/state/dsp_provider.dart';
 import 'package:velour_music/state/player_provider.dart';
+import 'package:velour_music/state/settings_provider.dart';
 
 void main() {
   test('All 17 built-in presets are defined and serialize with migration support', () {
@@ -632,6 +634,88 @@ void main() {
     expect(funnyWidget.scene, FunnyVisualScene.dholakNagin);
     expect(storage.loadSettings().nowPlayingStageMode, 'funny');
     expect(storage.loadSettings().funnyVisualScene, 'dholakNagin');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'DspStudioScreen Funny EQ supports all 7 styles, reacts to live FFT bass drops, persists style, and works in Light & Dark themes',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final storage = LocalStorageService(prefs);
+    final dsp = DspProvider(storage: storage);
+    final settings = SettingsProvider(storage);
+    addTearDown(dsp.dispose);
+    addTearDown(settings.dispose);
+
+    expect(FunnyEqStyle.values.length, 7);
+
+    // Light theme pump first to verify Light theme support cleanly
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider.value(value: dsp),
+          ChangeNotifierProvider.value(value: settings),
+          ChangeNotifierProvider(create: (_) => PlayerProvider()),
+        ],
+        child: MaterialApp(
+          theme: ThemeData.light(),
+          home: const DspStudioScreen(),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    await tester.tap(find.byKey(const ValueKey('dsp_funny_eq_mode_chip')));
+    await tester.pump();
+    expect(find.byKey(const ValueKey('dsp_funny_eq_stage')), findsOneWidget);
+    expect(find.byKey(const ValueKey('funny_eq_canvas')), findsOneWidget);
+
+    // Toggle Dark/Light preview button directly on FunnyEqView
+    await tester.tap(find.byKey(const ValueKey('funny_eq_theme_toggle')));
+    await tester.pump();
+
+    // Feed real FFT baseline followed by heavy bass drop + high treble spike
+    dsp.telemetryNotifier.value = DspTelemetrySnapshot(
+      outputPeakL: 0.12,
+      outputPeakR: 0.12,
+      outputSpectrum: List<double>.filled(64, -62.0),
+    );
+    await tester.pump(const Duration(milliseconds: 40));
+
+    dsp.telemetryNotifier.value = DspTelemetrySnapshot(
+      outputPeakL: 0.94,
+      outputPeakR: 0.91,
+      truePeakDb: -0.6,
+      outputSpectrum: List<double>.generate(
+        64,
+        (i) => i < 10 ? -2.0 : (i > 38 ? -8.0 : -14.0),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(find.text('BASS DROP!'), findsOneWidget);
+
+    // Iterate all 7 Funny EQ animation styles
+    for (final style in FunnyEqStyle.values) {
+      final styleFinder = find.byKey(ValueKey('funny_eq_style_${style.name}'));
+      await tester.ensureVisible(styleFinder);
+      await tester.pump();
+      await tester.tap(styleFinder);
+      await tester.pump(const Duration(milliseconds: 40));
+    }
+
+    // Verify last selected style persisted in SettingsProvider / LocalStorage
+    expect(
+      storage.loadSettings().funnyEqStyle,
+      FunnyEqStyle.comedyMode.name,
+    );
     expect(tester.takeException(), isNull);
   });
 }

@@ -318,6 +318,45 @@ class StereoSpatialAndReverbModule {
   std::array<AllpassFilter, kNumAllpasses> allpassR_{};
 };
 
+class FunnyFxModule {
+ public:
+  void prepare(double sampleRate) noexcept;
+  void reset() noexcept;
+  void updateParameters(const DspParameters& params) noexcept;
+  void processSample(float& l, float& r) noexcept;
+
+ private:
+  static constexpr int kPitchGrainSamples = 2048;
+  static constexpr int kPitchBufSize = 4096;  // power of 2
+  static constexpr int kPitchBufMask = kPitchBufSize - 1;
+  static constexpr int kEchoBufSize = 16384;  // power of 2 (>340ms @ 48 kHz)
+  static constexpr int kEchoBufMask = kEchoBufSize - 1;
+
+  double sampleRate_{48000.0};
+  bool enabled_{false};
+  float targetPitchSt_{0.0f};
+  float currentPitchSt_{0.0f};
+  float targetWobbleAmt_{0.0f};
+  float currentWobbleAmt_{0.0f};
+  float wobbleRateHz_{5.5f};
+  float targetRobotAmt_{0.0f};
+  float currentRobotAmt_{0.0f};
+  float targetEchoAmt_{0.0f};
+  float currentEchoAmt_{0.0f};
+
+  float wobblePhase_{0.0f};
+  float robotPhase_{0.0f};
+  float tapPhase_{0.0f};
+  int pitchWriteIdx_{0};
+  int echoWriteIdx_{0};
+  int echoDelaySamples_{5520};
+
+  std::array<float, kPitchBufSize> pitchBufL_{};
+  std::array<float, kPitchBufSize> pitchBufR_{};
+  std::array<float, kEchoBufSize> echoBufL_{};
+  std::array<float, kEchoBufSize> echoBufR_{};
+};
+
 class AudioAnalyzerModule {
  public:
   static constexpr int kFftSize = 512;
@@ -394,6 +433,7 @@ class DspEngine {
   MultibandCompressorModule multiband_;
   LoudnessAndLimiterModule loudnessLimiter_;
   StereoSpatialAndReverbModule spatialReverb_;
+  FunnyFxModule funnyFx_;
   AudioAnalyzerModule analyzer_;
 
   uint64_t processedFrames_{0};

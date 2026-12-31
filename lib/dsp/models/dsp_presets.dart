@@ -139,9 +139,9 @@ class HeadphoneCalibrationProfile {
 }
 
 /// Expands 10-band octave gains [-24..24] smoothly onto the 31 ISO centers.
-List<double> _expand10To31(List<double> g10) {
+List<double> expandGraphic10To31(List<double> g10) {
   final out = List<double>.filled(31, 0.0);
-  for (int i = 0; i < kGraphic10BandIndices.length; i++) {
+  for (int i = 0; i < kGraphic10BandIndices.length && i < g10.length; i++) {
     out[kGraphic10BandIndices[i]] = g10[i];
   }
   // Smooth linear interpolation across intermediate 1/3-octave bands
@@ -158,6 +158,8 @@ List<double> _expand10To31(List<double> g10) {
   out[30] = out[29] * 0.8;
   return out;
 }
+
+List<double> _expand10To31(List<double> g10) => expandGraphic10To31(g10);
 
 final List<DspPreset> kBuiltInDspPresets = [
   DspPreset(

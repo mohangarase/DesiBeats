@@ -382,6 +382,9 @@ class NativeAudioEngine(
     fun getReceiverBufferedMs(): Int =
         if (nativeHandle == 0L) 0 else nativeGetReceiverBufferedMs(nativeHandle)
 
+    fun getStreamOutputBufferMs(): Int =
+        if (nativeHandle == 0L) 40 else nativeGetStreamOutputBufferMs(nativeHandle)
+
     fun setReceiverVolume(gain: Float) {
         if (nativeHandle != 0L) {
             nativeSetReceiverVolume(nativeHandle, gain.coerceIn(0.0f, 1.0f))
@@ -612,6 +615,7 @@ class NativeAudioEngine(
     ): Int
     private external fun nativeExitReceiverMode(handle: Long)
     private external fun nativeGetReceiverBufferedMs(handle: Long): Int
+    private external fun nativeGetStreamOutputBufferMs(handle: Long): Int
     private external fun nativeSetReceiverVolume(handle: Long, gain: Float)
     private external fun nativeSetSpeakerChannelMode(handle: Long, mode: Int)
     private external fun nativeSetGaplessEnabled(handle: Long, enabled: Boolean)

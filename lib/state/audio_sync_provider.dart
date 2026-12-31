@@ -88,6 +88,7 @@ class AudioSyncProvider extends ChangeNotifier
   final List<PartyReactionEvent> _recentReactions = [];
 
   double _localReceiverVolume = 1.0;
+  int _syncOffsetMs = 0;
   SpeakerChannelMode _localSpeakerChannel = SpeakerChannelMode.stereo;
   bool _multiSpeakerAdvancedEnabled = false;
 
@@ -164,6 +165,7 @@ class AudioSyncProvider extends ChangeNotifier
 
   SessionSecurityConfig get securityConfig => _securityManager.config;
   double get localReceiverVolume => _localReceiverVolume;
+  int get syncOffsetMs => _syncOffsetMs;
   SpeakerChannelMode get localSpeakerChannel => _localSpeakerChannel;
   bool get multiSpeakerAdvancedEnabled => _multiSpeakerAdvancedEnabled;
   List<PartyReactionEvent> get recentReactions =>
@@ -922,6 +924,14 @@ class AudioSyncProvider extends ChangeNotifier
   Future<void> setLocalReceiverVolume(double volume) async {
     _localReceiverVolume = volume.clamp(0.0, 1.0);
     await _transport.setReceiverVolume(_localReceiverVolume);
+    notifyListeners();
+  }
+
+  /// Live speaker alignment offset in ms (-120..+400):
+  /// positive values delay Receiver playback if Receiver sounds ahead of Host.
+  Future<void> setSyncOffsetMs(int offsetMs) async {
+    _syncOffsetMs = offsetMs.clamp(-120, 400);
+    await _transport.setSyncOffsetMs(_syncOffsetMs);
     notifyListeners();
   }
 

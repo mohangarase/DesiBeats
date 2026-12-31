@@ -342,6 +342,12 @@ class DspConfiguration {
     this.headphoneCalibrationEnabled = false,
     this.calibrationNodes = _defaultCalibrationNodes,
     this.moduleOrder = const [0, 1, 2, 3, 4, 5, 6],
+    this.funnyFxEnabled = false,
+    this.funnyPitchSemitones = 0.0,
+    this.funnyWobbleAmount = 0.0,
+    this.funnyWobbleRateHz = 5.5,
+    this.funnyRobotAmount = 0.0,
+    this.funnyEchoAmount = 0.0,
   });
 
   static const List<ParametricNodeConfig> _defaultParametricNodes = [
@@ -461,6 +467,13 @@ class DspConfiguration {
 
   final List<int> moduleOrder;
 
+  final bool funnyFxEnabled;
+  final double funnyPitchSemitones;
+  final double funnyWobbleAmount;
+  final double funnyWobbleRateHz;
+  final double funnyRobotAmount;
+  final double funnyEchoAmount;
+
   DspConfiguration copyWith({
     bool? globalBypass,
     bool? gainStagingEnabled,
@@ -531,6 +544,12 @@ class DspConfiguration {
     bool? headphoneCalibrationEnabled,
     List<ParametricNodeConfig>? calibrationNodes,
     List<int>? moduleOrder,
+    bool? funnyFxEnabled,
+    double? funnyPitchSemitones,
+    double? funnyWobbleAmount,
+    double? funnyWobbleRateHz,
+    double? funnyRobotAmount,
+    double? funnyEchoAmount,
   }) {
     return DspConfiguration(
       schemaVersion: schemaVersion,
@@ -605,6 +624,12 @@ class DspConfiguration {
           headphoneCalibrationEnabled ?? this.headphoneCalibrationEnabled,
       calibrationNodes: calibrationNodes ?? this.calibrationNodes,
       moduleOrder: moduleOrder ?? this.moduleOrder,
+      funnyFxEnabled: funnyFxEnabled ?? this.funnyFxEnabled,
+      funnyPitchSemitones: funnyPitchSemitones ?? this.funnyPitchSemitones,
+      funnyWobbleAmount: funnyWobbleAmount ?? this.funnyWobbleAmount,
+      funnyWobbleRateHz: funnyWobbleRateHz ?? this.funnyWobbleRateHz,
+      funnyRobotAmount: funnyRobotAmount ?? this.funnyRobotAmount,
+      funnyEchoAmount: funnyEchoAmount ?? this.funnyEchoAmount,
     );
   }
 
@@ -679,6 +704,12 @@ class DspConfiguration {
         'headphoneCalibrationEnabled': headphoneCalibrationEnabled,
         'calibrationNodes': calibrationNodes.map((n) => n.toMap()).toList(),
         'moduleOrder': moduleOrder,
+        'funnyFxEnabled': funnyFxEnabled,
+        'funnyPitchSemitones': funnyPitchSemitones,
+        'funnyWobbleAmount': funnyWobbleAmount,
+        'funnyWobbleRateHz': funnyWobbleRateHz,
+        'funnyRobotAmount': funnyRobotAmount,
+        'funnyEchoAmount': funnyEchoAmount,
       };
 
   /// Backward-compatible versioned migration parser (supports partial maps & legacy v0 10-band maps).
@@ -863,6 +894,21 @@ class DspConfiguration {
       calibrationNodes: parseNodes(
           map['calibrationNodes'] as List?, def.calibrationNodes, 8),
       moduleOrder: order,
+      funnyFxEnabled: map['funnyFxEnabled'] as bool? ?? def.funnyFxEnabled,
+      funnyPitchSemitones:
+          (map['funnyPitchSemitones'] as num?)?.toDouble() ??
+              def.funnyPitchSemitones,
+      funnyWobbleAmount:
+          (map['funnyWobbleAmount'] as num?)?.toDouble() ??
+              def.funnyWobbleAmount,
+      funnyWobbleRateHz:
+          (map['funnyWobbleRateHz'] as num?)?.toDouble() ??
+              def.funnyWobbleRateHz,
+      funnyRobotAmount:
+          (map['funnyRobotAmount'] as num?)?.toDouble() ??
+              def.funnyRobotAmount,
+      funnyEchoAmount:
+          (map['funnyEchoAmount'] as num?)?.toDouble() ?? def.funnyEchoAmount,
     );
   }
 

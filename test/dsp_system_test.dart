@@ -652,8 +652,10 @@ void main() {
     final storage = LocalStorageService(prefs);
     final dsp = DspProvider(storage: storage);
     final settings = SettingsProvider(storage);
+    final player = PlayerProvider(storage: storage);
     addTearDown(dsp.dispose);
     addTearDown(settings.dispose);
+    addTearDown(player.dispose);
 
     expect(FunnyEqStyle.values.length, 7);
 
@@ -663,7 +665,7 @@ void main() {
         providers: [
           ChangeNotifierProvider.value(value: dsp),
           ChangeNotifierProvider.value(value: settings),
-          ChangeNotifierProvider(create: (_) => PlayerProvider()),
+          ChangeNotifierProvider.value(value: player),
         ],
         child: MaterialApp(
           theme: ThemeData.light(),
@@ -702,19 +704,113 @@ void main() {
     await tester.pump(const Duration(milliseconds: 80));
     expect(find.text('BASS DROP!'), findsOneWidget);
 
-    // Iterate all 7 Funny EQ animation styles
+    // Iterate all 7 Funny EQ styles and verify EACH changes real DSP audio config!
+    final seenSignatures = <String>{};
     for (final style in FunnyEqStyle.values) {
       final styleFinder = find.byKey(ValueKey('funny_eq_style_${style.name}'));
       await tester.ensureVisible(styleFinder);
       await tester.pump();
       await tester.tap(styleFinder);
       await tester.pump(const Duration(milliseconds: 40));
+
+      final cfg = dsp.config;
+      expect(cfg.globalBypass, isFalse);
+      expect(cfg.graphicEqEnabled, isTrue);
+      expect(cfg.graphicMode, DspGraphicMode.band10);
+      expect(cfg.limiterEnabled, isTrue);
+      expect(cfg.preampDb, lessThan(0.0));
+      seenSignatures.add(
+        '${cfg.graphicBandGainsDb[kGraphic10BandIndices[0]]}:${cfg.subBassDb}:${cfg.reverbEnabled}:${cfg.exciterEnabled}',
+      );
     }
+    expect(
+      seenSignatures.length,
+      FunnyEqStyle.values.length,
+      reason: 'All 7 Funny EQ styles must apply distinct real audio DSP profiles',
+    );
+    // Last selected Comedy Mode should have vocal clarity & treble enabled
+    expect(dsp.config.vocalEnabled, isTrue);
+    expect(dsp.config.trebleEnabled, isTrue);
+
+    final mainList = find.byKey(const ValueKey('dsp_funny_eq_view_list'));
+
+    // Unlink Audio FX -> switching to Mad Bass keeps Comedy Mode audio config intact
+    final linkSwitch = find.byKey(const ValueKey('funny_eq_audio_link_switch'));
+    await tester.dragUntilVisible(linkSwitch, mainList, const Offset(0, -180));
+    await tester.ensureVisible(linkSwitch);
+    await tester.pump();
+    await tester.tap(linkSwitch);
+    await tester.pump();
+    final beforeUnlinkedSubBass = dsp.config.subBassDb;
+
+    final madBassFinder = find.byKey(
+      ValueKey('funny_eq_style_${FunnyEqStyle.madBass.name}'),
+    );
+    await tester.dragUntilVisible(madBassFinder, mainList, const Offset(0, 180));
+    await tester.ensureVisible(madBassFinder);
+    await tester.pump();
+    await tester.tap(madBassFinder);
+    await tester.pump(const Duration(milliseconds: 40));
+    expect(dsp.config.subBassDb, beforeUnlinkedSubBass);
+
+    // Re-link Audio FX -> immediately applies Mad Bass (-4.5 st, 0.88x speed, 8.0 dB subBass)
+    await tester.dragUntilVisible(linkSwitch, mainList, const Offset(0, -180));
+    await tester.ensureVisible(linkSwitch);
+    await tester.pump();
+    await tester.tap(linkSwitch);
+    await tester.pump(const Duration(milliseconds: 40));
+    expect(dsp.config.subBassDb, 8.0);
+    expect(dsp.config.harmonicBassEnabled, isTrue);
+    expect(dsp.config.funnyFxEnabled, isTrue);
+    expect(dsp.config.funnyPitchSemitones, -4.5);
+    expect(player.playbackSpeed, closeTo(0.88, 0.01));
+
+    // Verify 1-tap Cartoon Voice FX chips & sliders + OFF reset
+    final chipmunkChip = find.byKey(const ValueKey('funny_voice_chipmunk'));
+    await tester.dragUntilVisible(chipmunkChip, mainList, const Offset(0, -180));
+    await tester.ensureVisible(chipmunkChip);
+    await tester.pump();
+    await tester.tap(chipmunkChip);
+    await tester.pump(const Duration(milliseconds: 40));
+    expect(dsp.config.funnyPitchSemitones, 7.5);
+    expect(player.playbackSpeed, closeTo(1.28, 0.01));
+
+    final robotChip = find.byKey(const ValueKey('funny_voice_robot'));
+    await tester.dragUntilVisible(robotChip, mainList, const Offset(0, -180));
+    await tester.ensureVisible(robotChip);
+    await tester.pump();
+    await tester.tap(robotChip);
+    await tester.pump(const Duration(milliseconds: 40));
+    expect(dsp.config.funnyRobotAmount, closeTo(0.72, 0.01));
+    expect(dsp.config.funnyEchoAmount, closeTo(0.40, 0.01));
+
+    for (final k in const [
+      'funny_fx_pitch_slider',
+      'funny_fx_speed_slider',
+      'funny_fx_wobble_slider',
+      'funny_fx_robot_slider',
+      'funny_fx_echo_slider',
+    ]) {
+      final f = find.byKey(ValueKey(k));
+      await tester.dragUntilVisible(f, mainList, const Offset(0, -160));
+      expect(f, findsOneWidget);
+    }
+
+    // Turning Funny Audio FX OFF restores normal 1.0x speed and clears pitch/robot/echo
+    await tester.dragUntilVisible(linkSwitch, mainList, const Offset(0, 180));
+    await tester.ensureVisible(linkSwitch);
+    await tester.pump();
+    await tester.tap(linkSwitch);
+    await tester.pump(const Duration(milliseconds: 40));
+    expect(dsp.config.funnyFxEnabled, isFalse);
+    expect(dsp.config.funnyPitchSemitones, 0.0);
+    expect(dsp.config.funnyRobotAmount, 0.0);
+    expect(player.playbackSpeed, 1.0);
 
     // Verify last selected style persisted in SettingsProvider / LocalStorage
     expect(
       storage.loadSettings().funnyEqStyle,
-      FunnyEqStyle.comedyMode.name,
+      FunnyEqStyle.madBass.name,
     );
     expect(tester.takeException(), isNull);
   });

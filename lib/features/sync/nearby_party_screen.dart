@@ -348,6 +348,91 @@ class _NearbyPartyScreenState extends State<NearbyPartyScreen> {
                   ),
                 Padding(
                   padding: const EdgeInsets.only(bottom: 10),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: AppColors.oxfordBlue.withValues(alpha: 0.72),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: AppColors.steelBlue.withValues(alpha: 0.5),
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            const Icon(
+                              Icons.timer_outlined,
+                              size: 16,
+                              color: AppColors.accentBright,
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                'Beat Alignment: ${sync.syncOffsetMs >= 0 ? '+${sync.syncOffsetMs}' : '${sync.syncOffsetMs}'} ms',
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                  color: AppColors.textPrimary,
+                                ),
+                              ),
+                            ),
+                            TextButton(
+                              style: TextButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                padding: const EdgeInsets.symmetric(horizontal: 6),
+                                minimumSize: Size.zero,
+                              ),
+                              onPressed: () =>
+                                  sync.setSyncOffsetMs(sync.syncOffsetMs - 20),
+                              child: const Text('-20ms'),
+                            ),
+                            TextButton(
+                              style: TextButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                padding: const EdgeInsets.symmetric(horizontal: 6),
+                                minimumSize: Size.zero,
+                              ),
+                              onPressed: () => sync.setSyncOffsetMs(0),
+                              child: const Text('0'),
+                            ),
+                            TextButton(
+                              style: TextButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                padding: const EdgeInsets.symmetric(horizontal: 6),
+                                minimumSize: Size.zero,
+                              ),
+                              onPressed: () =>
+                                  sync.setSyncOffsetMs(sync.syncOffsetMs + 20),
+                              child: const Text('+20ms'),
+                            ),
+                          ],
+                        ),
+                        Slider(
+                          key: const ValueKey('party_sync_offset_slider'),
+                          min: -120,
+                          max: 400,
+                          divisions: 52,
+                          value: sync.syncOffsetMs.toDouble(),
+                          onChanged: (v) => sync.setSyncOffsetMs(v.round()),
+                        ),
+                        const Text(
+                          'Receiver aage chal raha ho to +ms badhaye; peeche ho to -ms karein',
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            color: AppColors.textSecondary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -989,6 +1074,32 @@ class _NearbyPartyScreenState extends State<NearbyPartyScreen> {
           child: Slider(
             value: sync.localReceiverVolume,
             onChanged: sync.setLocalReceiverVolume,
+          ),
+        ),
+        const SizedBox(height: 10),
+        _PartyCard(
+          title: 'Speaker Beat Alignment (${sync.syncOffsetMs >= 0 ? '+${sync.syncOffsetMs}' : '${sync.syncOffsetMs}'} ms)',
+          subtitle: 'Delay Receiver (+ms) if ahead of Host, or delay Host (-ms) if behind',
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Slider(
+                min: -120,
+                max: 400,
+                divisions: 52,
+                value: sync.syncOffsetMs.toDouble(),
+                onChanged: (v) => sync.setSyncOffsetMs(v.round()),
+              ),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  TextButton(
+                    onPressed: () => sync.setSyncOffsetMs(0),
+                    child: const Text('Reset 0 ms'),
+                  ),
+                ],
+              ),
+            ],
           ),
         ),
         const SizedBox(height: 10),

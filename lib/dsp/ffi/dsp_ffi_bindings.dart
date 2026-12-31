@@ -206,6 +206,19 @@ final class NativeDspParameters extends Struct {
 
   @Array(7)
   external Array<Int32> moduleOrder;
+
+  @Int32()
+  external int funnyFxEnabled;
+  @Float()
+  external double funnyPitchSemitones;
+  @Float()
+  external double funnyWobbleAmount;
+  @Float()
+  external double funnyWobbleRateHz;
+  @Float()
+  external double funnyRobotAmount;
+  @Float()
+  external double funnyEchoAmount;
 }
 
 final class NativeDspTelemetry extends Struct {
@@ -498,6 +511,13 @@ class DspFfiBindings {
     for (int i = 0; i < 7; i++) {
       p.moduleOrder[i] = i < config.moduleOrder.length ? config.moduleOrder[i] : i;
     }
+
+    p.funnyFxEnabled = config.funnyFxEnabled ? 1 : 0;
+    p.funnyPitchSemitones = config.funnyPitchSemitones.clamp(-12.0, 12.0);
+    p.funnyWobbleAmount = config.funnyWobbleAmount.clamp(0.0, 1.0);
+    p.funnyWobbleRateHz = config.funnyWobbleRateHz.clamp(1.0, 12.0);
+    p.funnyRobotAmount = config.funnyRobotAmount.clamp(0.0, 1.0);
+    p.funnyEchoAmount = config.funnyEchoAmount.clamp(0.0, 1.0);
 
     _setParams(_handle!, _paramBuf);
   }

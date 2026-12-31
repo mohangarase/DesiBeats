@@ -115,6 +115,13 @@ void DspEngine::defaultParameters(DspParameters& out) noexcept {
   for (int i = 0; i < DESIBEATS_PIPELINE_SLOTS; ++i) {
     out.moduleOrder[i] = i;
   }
+
+  out.funnyFxEnabled = 0;
+  out.funnyPitchSemitones = 0.0f;
+  out.funnyWobbleAmount = 0.0f;
+  out.funnyWobbleRateHz = 5.5f;
+  out.funnyRobotAmount = 0.0f;
+  out.funnyEchoAmount = 0.0f;
 }
 
 void DspEngine::prepare(double sampleRate, int32_t maxBlockFrames) noexcept {
@@ -130,6 +137,7 @@ void DspEngine::prepare(double sampleRate, int32_t maxBlockFrames) noexcept {
   multiband_.prepare(sampleRate_);
   loudnessLimiter_.prepare(sampleRate_);
   spatialReverb_.prepare(sampleRate_);
+  funnyFx_.prepare(sampleRate_);
   analyzer_.prepare(sampleRate_);
 
   applyParameterSnapshot(activeParams_, true);
@@ -145,6 +153,7 @@ void DspEngine::reset() noexcept {
   multiband_.reset();
   loudnessLimiter_.reset();
   spatialReverb_.reset();
+  funnyFx_.reset();
   analyzer_.reset();
   processedFrames_ = 0;
 }
@@ -184,6 +193,7 @@ void DspEngine::applyParameterSnapshot(
   multiband_.updateParameters(params);
   loudnessLimiter_.updateParameters(params);
   spatialReverb_.updateParameters(params);
+  funnyFx_.updateParameters(params);
 
   // Sanitize configurable moduleOrder so every valid stage 0..6 executes once
   bool used[DESIBEATS_PIPELINE_SLOTS]{};
@@ -260,6 +270,7 @@ void DspEngine::processInterleaved(
             break;
         }
       }
+      funnyFx_.processSample(l, r);
       loudnessLimiter_.processSample(l, r);
     }
 

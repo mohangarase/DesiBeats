@@ -423,6 +423,62 @@ void testStereoSpatialAndReverbAndFftTelemetry() {
   std::printf("[PASS] Stereo M/S Mono Collapse (corr=%.3f) & Reverb Tail (tail=%.1f dB)\n", t.stereoCorrelation, tailDb);
 }
 
+void testFunnyVoicePitchRobotAndEchoFx() {
+  auto engine = desibeats_dsp_create(kSampleRate, 1024);
+  DspParameters p{};
+  desibeats_dsp_default_parameters(&p);
+  p.graphicEqEnabled = 0;
+  p.limiterEnabled = 1;
+  p.funnyFxEnabled = 1;
+  p.funnyPitchSemitones = 12.0f;  // +1 octave (Chipmunk 440Hz -> 880Hz)
+  p.funnyWobbleAmount = 0.0f;
+  p.funnyRobotAmount = 0.0f;
+  p.funnyEchoAmount = 0.0f;
+  desibeats_dsp_set_parameters(engine, &p);
+
+  const int frames = 24000;
+  auto in = generateSineStereo(440.0, 0.45f, 0.45f, frames);
+  std::vector<float> out(frames * 2, 0.0f);
+  desibeats_dsp_process_interleaved(engine, in.data(), out.data(), frames, 2);
+
+  // Measure energy at shifted 880Hz vs original 440Hz over steady window [12000..21600)
+  const int start = 12000;
+  const int n = 9600;
+  double cos440 = 0.0, sin440 = 0.0, cos880 = 0.0, sin880 = 0.0;
+  for (int i = 0; i < n; ++i) {
+    const double s = out[(start + i) * 2];
+    const double a440 = kTwoPi * 440.0 * (start + i) / kSampleRate;
+    const double a880 = kTwoPi * 880.0 * (start + i) / kSampleRate;
+    cos440 += s * std::cos(a440);
+    sin440 += s * std::sin(a440);
+    cos880 += s * std::cos(a880);
+    sin880 += s * std::sin(a880);
+  }
+  const double mag440 = std::hypot(cos440, sin440);
+  const double mag880 = std::hypot(cos880, sin880);
+  assert(mag880 > mag440 * 3.0);
+
+  // Cartoon Echo tail verification
+  desibeats_dsp_reset(engine);
+  p.funnyPitchSemitones = 0.0f;
+  p.funnyEchoAmount = 0.8f;
+  desibeats_dsp_set_parameters(engine, &p);
+  std::vector<float> burst(14000 * 2, 0.0f);
+  for (int i = 0; i < 2000; ++i) {
+    const float s = 0.5f * static_cast<float>(std::sin(kTwoPi * 660.0 * i / kSampleRate));
+    burst[i * 2] = s;
+    burst[i * 2 + 1] = s;
+  }
+  std::vector<float> echoOut(14000 * 2, 0.0f);
+  desibeats_dsp_process_interleaved(engine, burst.data(), echoOut.data(), 14000, 2);
+  const double echoTailDb = computeRmsDb(echoOut, 5500, 9500, 0);
+  assert(echoTailDb > -35.0);
+
+  desibeats_dsp_destroy(engine);
+  std::printf("[PASS] FunnyFX Pitch Shift (880/440 ratio=%.2fx) & Cartoon Echo (tail=%.1f dB)\n",
+              mag880 / std::max(1e-6, mag440), echoTailDb);
+}
+
 }  // namespace
 
 int main() {
@@ -435,6 +491,7 @@ int main() {
   testDynamicEqExciterAndSubHarmonics();
   testAudioQualitySnrThdAndCpuBenchmark();
   testDeepAndPunchBassAntiClipping();
+  testFunnyVoicePitchRobotAndEchoFx();
   std::printf("\nAll C++ DSP signal processing tests passed!\n");
   return 0;
 }

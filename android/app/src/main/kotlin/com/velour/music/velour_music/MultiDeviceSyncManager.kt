@@ -66,8 +66,9 @@ class MultiDeviceSyncManager(
         const val BEACON_PORT = 45891
         const val RECEIVER_UDP_PORT = 45892
         private const val TARGET_JITTER_PACKETS = 5 // ~50ms @ 10ms/packet
-        private const val TARGET_JITTER_MS = 55L
-        private const val HOST_SYNC_SPEAKER_DELAY_MS = 60
+        private const val TARGET_JITTER_MS = 58L
+        // Base transit budget from host tap -> Wi-Fi -> Receiver jitter buffer before HAL delta adjustment
+        private const val BASE_TRANSIT_ALIGNMENT_MS = 45
     }
 
     private enum class Role { NONE, HOST, RECEIVER }
@@ -90,7 +91,8 @@ class MultiDeviceSyncManager(
         var udpAddress: InetAddress,
         var udpPort: Int = RECEIVER_UDP_PORT,
         var accepted: Boolean = false,
-        var lastSeenMs: Long = System.currentTimeMillis()
+        var lastSeenMs: Long = System.currentTimeMillis(),
+        var halBufferMs: Int = 40
     )
 
     private data class PendingOutgoingInvite(
@@ -884,9 +886,10 @@ class MultiDeviceSyncManager(
                         put("scheduledAtHostUs", nowMicros() + TARGET_JITTER_MS * 1000L)
                     })
                 }
+                pending.halBufferMs = pending.halBufferMs.coerceIn(15, 200)
                 pending.accepted = true
                 receiversById[pending.peerId] = pending
-                nativeAudioEngine.setHostSyncDelayMs(HOST_SYNC_SPEAKER_DELAY_MS)
+                recomputeSyncAlignment()
                 android.util.Log.i("DesiBeatsSync", "HOST accepted ${pending.deviceName} (${pending.udpAddress.hostAddress}:${pending.udpPort}) isPlaying=${nativeAudioEngine.isPlaying()}")
                 emitConnectedReceivers()
             } else {
@@ -906,6 +909,7 @@ class MultiDeviceSyncManager(
                 put("accepted", accept)
                 put("deviceName", localDeviceName)
                 put("udpPort", RECEIVER_UDP_PORT)
+                put("halBufferMs", nativeAudioEngine.getStreamOutputBufferMs())
             })
             if (accept) {
                 activateReceiverMediaPipeline()
@@ -917,9 +921,7 @@ class MultiDeviceSyncManager(
 
     fun removeReceiver(peerId: String) {
         val client = receiversById.remove(peerId) ?: return
-        if (receiversById.values.none { it.accepted }) {
-            nativeAudioEngine.setHostSyncDelayMs(0)
-        }
+        recomputeSyncAlignment()
         sendJson(client.writer, JSONObject().apply {
             put("type", "REMOVED")
             put("sessionId", sessionId)
@@ -931,6 +933,47 @@ class MultiDeviceSyncManager(
     // -------------------------------------------------------------------------
     // Party Advanced Features (Local Volume, Speaker L/R, Party Messages, Power)
     // -------------------------------------------------------------------------
+
+    private val extraReceiverJitterMs = AtomicLong(0L)
+    private val localSyncOffsetMs = AtomicLong(0L)
+    private val hostUserOffsetMs = AtomicInteger(0)
+
+    fun setSyncOffsetMs(offsetMs: Int) {
+        val clamped = offsetMs.coerceIn(-120, 400)
+        if (role.get() == Role.HOST.ordinal) {
+            hostUserOffsetMs.set(clamped)
+            recomputeSyncAlignment()
+            triggerResyncSnapshot()
+        } else {
+            localSyncOffsetMs.set(clamped.toLong())
+        }
+    }
+
+    private fun recomputeSyncAlignment() {
+        if (role.get() != Role.HOST.ordinal || receiversById.values.none { it.accepted }) {
+            nativeAudioEngine.setHostSyncDelayMs(0)
+            extraReceiverJitterMs.set(0L)
+            return
+        }
+        val hostHalMs = nativeAudioEngine.getStreamOutputBufferMs().coerceIn(20, 220)
+        var minRecvHal = Int.MAX_VALUE
+        for (client in receiversById.values) {
+            if (client.accepted && client.halBufferMs in 15..220) {
+                minRecvHal = minOf(minRecvHal, client.halBufferMs)
+            }
+        }
+        val recvHalMs = if (minRecvHal == Int.MAX_VALUE) 40 else minRecvHal
+        // Positive user offset delays Receiver (fixes Receiver ahead);
+        // negative user offset delays Host speaker (fixes Receiver behind).
+        val desiredHostDelay = BASE_TRANSIT_ALIGNMENT_MS + recvHalMs - hostHalMs - hostUserOffsetMs.get()
+        if (desiredHostDelay >= 0) {
+            nativeAudioEngine.setHostSyncDelayMs(desiredHostDelay.coerceIn(0, 180))
+            extraReceiverJitterMs.set(0L)
+        } else {
+            nativeAudioEngine.setHostSyncDelayMs(0)
+            extraReceiverJitterMs.set((-desiredHostDelay).toLong().coerceIn(0L, 380L))
+        }
+    }
 
     fun setLocalReceiverVolume(gain: Float) {
         nativeAudioEngine.setReceiverVolume(gain)
@@ -1026,6 +1069,7 @@ class MultiDeviceSyncManager(
             put("type", "SYNC_SNAPSHOT")
             put("hostTimestampUs", nowMicros())
             put("scheduledAtHostUs", nowMicros() + TARGET_JITTER_MS * 1000L)
+            put("extraReceiverDelayMs", extraReceiverJitterMs.get())
         }
         for (client in receiversById.values) {
             if (client.accepted) sendJson(client.writer, refreshed)
@@ -1047,6 +1091,7 @@ class MultiDeviceSyncManager(
         } else {
             nativeAudioEngine.setHostTapEnabled(true)
         }
+        recomputeSyncAlignment()
         val hostNowUs = nowMicros()
         val payload = JSONObject().apply {
             put("type", cmdType)
@@ -1054,6 +1099,7 @@ class MultiDeviceSyncManager(
             put("generation", trackGeneration.get())
             put("hostTimestampUs", hostNowUs)
             put("scheduledAtHostUs", hostNowUs + TARGET_JITTER_MS * 1000L)
+            put("extraReceiverDelayMs", extraReceiverJitterMs.get())
             put("positionMs", (commandMap["positionMs"] as? Number)?.toLong() ?: nativeAudioEngine.getPositionMs())
             put("durationMs", (commandMap["durationMs"] as? Number)?.toLong() ?: nativeAudioEngine.getDurationMs())
             put("isPlaying", playing)
@@ -1099,6 +1145,7 @@ class MultiDeviceSyncManager(
         }
         nativeAudioEngine.setHostTapEnabled(false)
         nativeAudioEngine.setHostSyncDelayMs(0)
+        extraReceiverJitterMs.set(0L)
         if (prevRole == Role.RECEIVER) {
             nativeAudioEngine.exitReceiverMode()
             stopReceiverForegroundService()
@@ -1208,6 +1255,7 @@ class MultiDeviceSyncManager(
                             registeredKey = peerId
                             val peerName = msg.optString("deviceName", "Receiver")
                             val udpPort = msg.optInt("udpPort", RECEIVER_UDP_PORT)
+                            val halMs = msg.optInt("halBufferMs", 40).coerceIn(15, 220)
                             val client = ConnectedReceiverClient(
                                 peerId = peerId,
                                 deviceName = peerName,
@@ -1215,7 +1263,8 @@ class MultiDeviceSyncManager(
                                 writer = writer,
                                 udpAddress = peerIp,
                                 udpPort = udpPort,
-                                accepted = false
+                                accepted = false,
+                                halBufferMs = halMs
                             )
                             pendingIncomingRequests[reqId] = client
                             emitEvent("incoming_join_request", mapOf(
@@ -1232,6 +1281,7 @@ class MultiDeviceSyncManager(
                             val accepted = msg.optBoolean("accepted", false)
                             val peerName = msg.optString("deviceName", "Receiver")
                             val udpPort = msg.optInt("udpPort", RECEIVER_UDP_PORT)
+                            val halMs = msg.optInt("halBufferMs", 40).coerceIn(15, 220)
                             pendingOutgoingInvites.remove(reqId)
                             if (accepted) {
                                 val client = ConnectedReceiverClient(
@@ -1241,10 +1291,11 @@ class MultiDeviceSyncManager(
                                     writer = writer,
                                     udpAddress = peerIp,
                                     udpPort = udpPort,
-                                    accepted = true
+                                    accepted = true,
+                                    halBufferMs = halMs
                                 )
                                 receiversById[fallbackId] = client
-                                nativeAudioEngine.setHostSyncDelayMs(HOST_SYNC_SPEAKER_DELAY_MS)
+                                recomputeSyncAlignment()
                                 lastPlaybackStateJson?.let { snap ->
                                     sendJson(writer, JSONObject(snap.toString()).apply {
                                         put("type", "SYNC_SNAPSHOT")
@@ -1272,6 +1323,16 @@ class MultiDeviceSyncManager(
                         "CLOCK_PING" -> {
                             val rxUs = nowMicros()
                             val clientTxUs = msg.optLong("clientTxUs", 0L)
+                            val peerKey = msg.optString("deviceId", fallbackId)
+                            val clientRef = receiversById[peerKey] ?: receiversById[fallbackId]
+                            if (clientRef != null) {
+                                clientRef.lastSeenMs = System.currentTimeMillis()
+                                val reportedHal = msg.optInt("halBufferMs", -1)
+                                if (reportedHal in 15..220 && reportedHal != clientRef.halBufferMs) {
+                                    clientRef.halBufferMs = reportedHal
+                                    recomputeSyncAlignment()
+                                }
+                            }
                             sendJson(writer, JSONObject().apply {
                                 put("type", "CLOCK_PONG")
                                 put("clientTxUs", clientTxUs)
@@ -1279,10 +1340,8 @@ class MultiDeviceSyncManager(
                                 put("serverTxUs", nowMicros())
                                 put("positionMs", nativeAudioEngine.getPositionMs())
                                 put("isPlaying", nativeAudioEngine.isPlaying())
+                                put("extraReceiverDelayMs", extraReceiverJitterMs.get())
                             })
-                            val peerKey = msg.optString("deviceId", fallbackId)
-                            (receiversById[peerKey] ?: receiversById[fallbackId])?.lastSeenMs =
-                                System.currentTimeMillis()
                             if (msg.has("rttMs")) {
                                 emitEvent("receiver_quality_report", mapOf(
                                     "deviceId" to peerKey,
@@ -1306,9 +1365,7 @@ class MultiDeviceSyncManager(
             } finally {
                 val removed = receiversById.remove(registeredKey) ?: receiversById.remove(fallbackId)
                 if (removed != null) {
-                    if (receiversById.values.none { it.accepted }) {
-                        nativeAudioEngine.setHostSyncDelayMs(0)
-                    }
+                    recomputeSyncAlignment()
                     emitConnectedReceivers()
                     emitError("DEVICE_DISCONNECTED", "${removed.deviceName} disconnected")
                 }
@@ -1546,6 +1603,7 @@ class MultiDeviceSyncManager(
                         put("deviceId", localDeviceName)
                         put("deviceName", localDeviceName)
                         put("udpPort", RECEIVER_UDP_PORT)
+                        put("halBufferMs", nativeAudioEngine.getStreamOutputBufferMs())
                         if (joinPinHashToSend.isNotEmpty()) put("pinHash", joinPinHashToSend)
                         if (joinQrTokenToSend.isNotEmpty()) put("qrToken", joinQrTokenToSend)
                     })
@@ -1599,6 +1657,11 @@ class MultiDeviceSyncManager(
                                     clockOffsetUs.set((cur * 4L + offset) / 5L)
                                 }
                                 clockSynced.set(true)
+                                if (msg.has("extraReceiverDelayMs")) {
+                                    extraReceiverJitterMs.set(
+                                        msg.optLong("extraReceiverDelayMs", 0L).coerceIn(0L, 380L)
+                                    )
+                                }
                             }
                         }
                         "PLAY", "RESUME", "PAUSE", "NEXT", "PREVIOUS", "SEEK", "SET_SPEED", "TRACK_INFO", "SYNC_SNAPSHOT" -> {
@@ -1676,6 +1739,11 @@ class MultiDeviceSyncManager(
         val speed = msg.optDouble("playbackSpeed", 1.0).toFloat().coerceIn(0.5f, 2.0f)
         val hostTsUs = msg.optLong("hostTimestampUs", nowMicros() + clockOffsetUs.get())
         val scheduledUs = msg.optLong("scheduledAtHostUs", hostTsUs)
+        if (msg.has("extraReceiverDelayMs")) {
+            extraReceiverJitterMs.set(
+                msg.optLong("extraReceiverDelayMs", 0L).coerceIn(0L, 380L)
+            )
+        }
 
         syncedSpeedBits.set(java.lang.Float.floatToRawIntBits(speed))
         hostTimelinePosMs.set(posMs)
@@ -1746,6 +1814,7 @@ class MultiDeviceSyncManager(
                     put("packetLossPercent", jitterBuffer.packetLossPercent())
                     put("jitterBufferMs", nativeAudioEngine.getReceiverBufferedMs())
                     put("driftMs", lastDriftMs.get())
+                    put("halBufferMs", nativeAudioEngine.getStreamOutputBufferMs())
                 })
                 // Adaptive battery interval: 150ms warmup -> 2s playing -> 5s paused keepalive
                 val sleepMs = when {
@@ -1850,25 +1919,33 @@ class MultiDeviceSyncManager(
                     fedPackets++
 
                     // Only unpause AAudio playback once initial jitter packets have pre-filled C++ ringBuffer_
+                    val targetJitterMs =
+                        (TARGET_JITTER_MS + extraReceiverJitterMs.get() + localSyncOffsetMs.get())
+                            .coerceIn(38L, 460L)
                     if (syncedPlaying.get() && !receiverAudioPrimed.get()) {
                         val primedMs = nativeAudioEngine.getReceiverBufferedMs()
-                        if (primedMs >= 46) {
+                        val primeThresholdMs = (targetJitterMs - 7L).coerceIn(44L, 440L)
+                        if (primedMs >= primeThresholdMs) {
                             receiverAudioPrimed.set(true)
                             nativeAudioEngine.setReceiverPlaying(true)
-                            android.util.Log.i("DesiBeatsSync", "RECV primed ($primedMs ms, pushed=$pushedFrames, fedPackets=$fedPackets) -> AAudio playing!")
+                            android.util.Log.i("DesiBeatsSync", "RECV primed ($primedMs ms, target=$targetJitterMs ms, pushed=$pushedFrames, fedPackets=$fedPackets) -> AAudio playing!")
                         }
                     }
 
-                    // Regulate Receiver ring buffer watermark around ~55ms (deadband 40..72ms -> bit-exact 1.0x)
-                    // Keeps Host (60ms speaker delay) and Receiver aligned within ~5-15ms without Wi-Fi underruns.
+                    // Regulate Receiver ring buffer watermark around targetJitterMs
+                    // (automatically compensates Host/Receiver HAL buffer delta & user offset).
                     val recvBufMs = nativeAudioEngine.getReceiverBufferedMs()
-                    val driftMs = recvBufMs - TARGET_JITTER_MS.toInt()
+                    val driftMs = recvBufMs - targetJitterMs.toInt()
                     lastDriftMs.set(driftMs)
                     if (receiverAudioPrimed.get() && fedPackets > 6) {
+                        val lowBand = (targetJitterMs - 14L).coerceAtLeast(24L)
+                        val highBand = targetJitterMs + 16L
                         val ratio = when {
-                            recvBufMs in 40..72 -> 1.0f
-                            recvBufMs in 1..39 -> (1.0f - (40 - recvBufMs) * 0.00018f).coerceIn(0.993f, 1.0f)
-                            recvBufMs > 72 -> (1.0f + (recvBufMs - 72) * 0.00015f).coerceIn(1.0f, 1.010f)
+                            recvBufMs in lowBand..highBand -> 1.0f
+                            recvBufMs in 1 until lowBand.toInt() ->
+                                (1.0f - (lowBand - recvBufMs) * 0.00022f).coerceIn(0.986f, 1.0f)
+                            recvBufMs > highBand ->
+                                (1.0f + (recvBufMs - highBand) * 0.00018f).coerceIn(1.0f, 1.014f)
                             else -> 1.0f
                         }
                         nativeAudioEngine.setDriftCorrectionRatio(ratio)

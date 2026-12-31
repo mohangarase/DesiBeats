@@ -57,6 +57,8 @@ abstract class AudioSyncTransport {
 
   Future<void> setSpeakerChannelMode(int mode);
 
+  Future<void> setSyncOffsetMs(int offsetMs);
+
   Future<void> sendPartyMessage(
     Map<String, dynamic> message, {
     String? targetDeviceId,
@@ -287,6 +289,16 @@ class MethodChannelAudioSyncTransport implements AudioSyncTransport {
     try {
       await _channel.invokeMethod<void>('setSpeakerChannelMode', {
         'mode': mode.clamp(0, 2),
+      });
+    } catch (_) {}
+  }
+
+  @override
+  Future<void> setSyncOffsetMs(int offsetMs) async {
+    if (!isSupportedPlatform) return;
+    try {
+      await _channel.invokeMethod<void>('setSyncOffsetMs', {
+        'offsetMs': offsetMs.clamp(-120, 400),
       });
     } catch (_) {}
   }

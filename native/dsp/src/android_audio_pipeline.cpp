@@ -393,7 +393,14 @@ class AndroidAudioPipeline {
   }
 
   void setHostSyncDelayMs(int32_t delayMs) noexcept {
-    hostDelayTargetMs_.store(std::clamp(delayMs, 0, 120), std::memory_order_release);
+    hostDelayTargetMs_.store(std::clamp(delayMs, 0, 180), std::memory_order_release);
+  }
+
+  int32_t streamOutputBufferMs() const noexcept {
+    const int32_t sr = std::max(8000, outputSampleRate_.load(std::memory_order_acquire));
+    const int32_t frames = streamBufferSizeFrames_.load(std::memory_order_acquire);
+    if (frames <= 0) return 40;
+    return static_cast<int32_t>((static_cast<int64_t>(frames) * 1000LL) / static_cast<int64_t>(sr));
   }
 
   int32_t readHostTapPcm16(int16_t* dst, int32_t maxFrames, int64_t* outPosMs) noexcept {
@@ -970,7 +977,6 @@ class AndroidAudioPipeline {
       lastDryL_ = 0.0f;
       lastDryR_ = 0.0f;
       inUnderrun_ = false;
-      hostDelayTargetMs_.store(0, std::memory_order_release);
       hostDelayFade_ = 0.0f;
       hostDelayClearRequested_.store(true, std::memory_order_release);
     }
@@ -2006,6 +2012,15 @@ Java_com_velour_music_velour_1music_NativeAudioEngine_nativeGetReceiverBufferedM
     jlong handle) {
   auto* p = reinterpret_cast<AndroidAudioPipeline*>(handle);
   return p ? static_cast<jint>(p->receiverBufferedMs()) : 0;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_velour_music_velour_1music_NativeAudioEngine_nativeGetStreamOutputBufferMs(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jlong handle) {
+  auto* p = reinterpret_cast<AndroidAudioPipeline*>(handle);
+  return p ? static_cast<jint>(p->streamOutputBufferMs()) : 40;
 }
 
 JNIEXPORT void JNICALL

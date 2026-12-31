@@ -171,4 +171,114 @@ void StereoSpatialAndReverbModule::processSample(float& l, float& r) noexcept {
   }
 }
 
+void FunnyFxModule::prepare(double sampleRate) noexcept {
+  sampleRate_ = std::max(8000.0, sampleRate);
+  echoDelaySamples_ = std::clamp(
+      static_cast<int>(sampleRate_ * 0.115), 256, kEchoBufSize - 64);
+  reset();
+}
+
+void FunnyFxModule::reset() noexcept {
+  pitchBufL_.fill(0.0f);
+  pitchBufR_.fill(0.0f);
+  echoBufL_.fill(0.0f);
+  echoBufR_.fill(0.0f);
+  wobblePhase_ = 0.0f;
+  robotPhase_ = 0.0f;
+  tapPhase_ = 0.0f;
+  pitchWriteIdx_ = 0;
+  echoWriteIdx_ = 0;
+}
+
+void FunnyFxModule::updateParameters(const DspParameters& params) noexcept {
+  enabled_ = params.funnyFxEnabled != 0;
+  targetPitchSt_ = enabled_ ? std::clamp(params.funnyPitchSemitones, -12.0f, 12.0f) : 0.0f;
+  targetWobbleAmt_ = enabled_ ? std::clamp(params.funnyWobbleAmount, 0.0f, 1.0f) : 0.0f;
+  wobbleRateHz_ = std::clamp(params.funnyWobbleRateHz, 1.0f, 12.0f);
+  targetRobotAmt_ = enabled_ ? std::clamp(params.funnyRobotAmount, 0.0f, 1.0f) : 0.0f;
+  targetEchoAmt_ = enabled_ ? std::clamp(params.funnyEchoAmount, 0.0f, 1.0f) : 0.0f;
+}
+
+void FunnyFxModule::processSample(float& l, float& r) noexcept {
+  // Smooth transitions so toggling Funny EQ ON/OFF never pops or clicks
+  currentPitchSt_ += (targetPitchSt_ - currentPitchSt_) * 0.002f;
+  currentWobbleAmt_ += (targetWobbleAmt_ - currentWobbleAmt_) * 0.002f;
+  currentRobotAmt_ += (targetRobotAmt_ - currentRobotAmt_) * 0.002f;
+  currentEchoAmt_ += (targetEchoAmt_ - currentEchoAmt_) * 0.002f;
+
+  // Keep pitch ring fed continuously for click-free engagement
+  pitchBufL_[pitchWriteIdx_] = flushDenormal(l);
+  pitchBufR_[pitchWriteIdx_] = flushDenormal(r);
+
+  if (std::abs(currentPitchSt_) > 0.03f || currentWobbleAmt_ > 0.01f) {
+    constexpr float kTwoPi = 6.2831853071795864769f;
+    wobblePhase_ += (kTwoPi * wobbleRateHz_) / static_cast<float>(sampleRate_);
+    if (wobblePhase_ >= kTwoPi) wobblePhase_ -= kTwoPi;
+
+    const float wobbleSt = std::sin(wobblePhase_) * (currentWobbleAmt_ * 3.5f);
+    const float totalSt = std::clamp(currentPitchSt_ + wobbleSt, -14.0f, 14.0f);
+    const float pitchRatio = std::pow(2.0f, totalSt / 12.0f);
+
+    // Hann-windowed dual-tap circular delay pitch shifter
+    const float phaseStep = (1.0f - pitchRatio) / static_cast<float>(kPitchGrainSamples);
+    tapPhase_ += phaseStep;
+    tapPhase_ -= std::floor(tapPhase_);
+
+    const float p0 = tapPhase_;
+    float p1 = p0 + 0.5f;
+    if (p1 >= 1.0f) p1 -= 1.0f;
+
+    const float w0 = 0.5f * (1.0f - std::cos(kTwoPi * p0));
+    const float w1 = 0.5f * (1.0f - std::cos(kTwoPi * p1));
+
+    auto readTap = [this](float phaseNorm, float& outL, float& outR) noexcept {
+      const float delay = phaseNorm * static_cast<float>(kPitchGrainSamples);
+      const float rPos = static_cast<float>(pitchWriteIdx_) - delay;
+      const int idx0 = static_cast<int>(std::floor(rPos));
+      const float frac = rPos - static_cast<float>(idx0);
+      const int m0 = idx0 & kPitchBufMask;
+      const int m1 = (idx0 + 1) & kPitchBufMask;
+      outL = pitchBufL_[m0] + (pitchBufL_[m1] - pitchBufL_[m0]) * frac;
+      outR = pitchBufR_[m0] + (pitchBufR_[m1] - pitchBufR_[m0]) * frac;
+    };
+
+    float l0 = 0.0f, r0 = 0.0f, l1 = 0.0f, r1 = 0.0f;
+    readTap(p0, l0, r0);
+    readTap(p1, l1, r1);
+    l = l0 * w0 + l1 * w1;
+    r = r0 * w0 + r1 * w1;
+  }
+
+  pitchWriteIdx_ = (pitchWriteIdx_ + 1) & kPitchBufMask;
+
+  // Metallic Alien / Robot Ring Modulator (~46 Hz carrier)
+  if (currentRobotAmt_ > 0.005f) {
+    constexpr float kTwoPi = 6.2831853071795864769f;
+    robotPhase_ += (kTwoPi * 46.0f) / static_cast<float>(sampleRate_);
+    if (robotPhase_ >= kTwoPi) robotPhase_ -= kTwoPi;
+    const float carrier = std::sin(robotPhase_);
+    const float mix = currentRobotAmt_ * 0.72f;
+    l = l * (1.0f - mix * 0.65f) + (l * carrier) * (mix * 1.15f);
+    r = r * (1.0f - mix * 0.65f) + (r * carrier) * (mix * 1.15f);
+  }
+
+  // Cartoon Slapback Bouncy Echo (~115 ms feedback loop)
+  if (currentEchoAmt_ > 0.005f || enabled_) {
+    const int rIdx = (echoWriteIdx_ - echoDelaySamples_) & kEchoBufMask;
+    const float delL = echoBufL_[rIdx];
+    const float delR = echoBufR_[rIdx];
+    const float fb = currentEchoAmt_ * 0.42f;
+    echoBufL_[echoWriteIdx_] = flushDenormal(l + delR * fb);
+    echoBufR_[echoWriteIdx_] = flushDenormal(r + delL * fb);
+    echoWriteIdx_ = (echoWriteIdx_ + 1) & kEchoBufMask;
+    const float wet = currentEchoAmt_ * 0.52f;
+    l += delL * wet;
+    r += delR * wet;
+  } else {
+    echoBufL_[echoWriteIdx_] = 0.0f;
+    echoBufR_[echoWriteIdx_] = 0.0f;
+    echoWriteIdx_ = (echoWriteIdx_ + 1) & kEchoBufMask;
+  }
+}
+
 }  // namespace desibeats

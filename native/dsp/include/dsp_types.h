@@ -159,6 +159,14 @@ typedef struct DspParameters {
 
   // Configurable signal chain order for modular stages (Input/Preamp always first, Loudness/Limiter always last)
   int32_t moduleOrder[DESIBEATS_PIPELINE_SLOTS];
+
+  // 3.5 Funny & Cartoon Audio FX (Pitch Shift, Wobble LFO, Robot RingMod, Slapback Echo)
+  int32_t funnyFxEnabled;
+  float funnyPitchSemitones; // -12.0 .. +12.0
+  float funnyWobbleAmount;   // 0.0 .. 1.0
+  float funnyWobbleRateHz;   // 1.5 .. 10.0 Hz
+  float funnyRobotAmount;    // 0.0 .. 1.0
+  float funnyEchoAmount;     // 0.0 .. 1.0
 } DspParameters;
 
 typedef struct DspTelemetry {

@@ -344,6 +344,11 @@ class MainActivity : FlutterActivity() {
                     syncMgr.setSpeakerChannelMode(mode)
                     result.success(null)
                 }
+                "setSyncOffsetMs" -> {
+                    val offsetMs = (call.argument<Number>("offsetMs") ?: 0).toInt()
+                    syncMgr.setSyncOffsetMs(offsetMs)
+                    result.success(null)
+                }
                 "sendPartyMessage" -> {
                     @Suppress("UNCHECKED_CAST")
                     val msg = (call.argument<Map<String, Any?>>("message")) ?: emptyMap()

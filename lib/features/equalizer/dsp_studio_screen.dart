@@ -5,6 +5,7 @@ import '../../core/theme/app_colors.dart';
 import '../../dsp/models/dsp_models.dart';
 import '../../dsp/models/dsp_presets.dart';
 import '../../state/dsp_provider.dart';
+import '../../state/player_provider.dart';
 import '../../state/settings_provider.dart';
 import 'panels/bass_and_dynamics_panels.dart';
 import 'panels/eq_core_panels.dart';
@@ -53,13 +54,48 @@ class _DspStudioScreenState extends State<DspStudioScreen> {
   late int _selectedPanel = widget.initialPanel.clamp(0, _panelTitles.length - 1);
   bool _easyMode = false;
   bool _funnyEqMode = false;
+  bool _linkFunnyAudioFx = true;
   bool _settingsInitialized = false;
   FunnyEqStyle _funnyEqStyle = FunnyEqStyle.crazyDance;
   DspProvider? _dspRef;
 
+  void _applyFunnyEqSound(FunnyEqStyle style, DspProvider dsp) {
+    dsp.updateConfig(style.applyAudioProfile(dsp.config));
+    _tryReadPlayer()?.setPlaybackSpeed(style.recommendedSpeed);
+  }
+
+  void _disableFunnyAudioFx(DspProvider dsp) {
+    dsp.updateConfig(
+      dsp.config.copyWith(
+        funnyFxEnabled: false,
+        funnyPitchSemitones: 0.0,
+        funnyWobbleAmount: 0.0,
+        funnyRobotAmount: 0.0,
+        funnyEchoAmount: 0.0,
+      ),
+    );
+    _tryReadPlayer()?.setPlaybackSpeed(1.0);
+  }
+
   SettingsProvider? _tryReadSettings() {
     try {
       return Provider.of<SettingsProvider>(context, listen: false);
+    } on ProviderNotFoundException {
+      return null;
+    }
+  }
+
+  PlayerProvider? _tryReadPlayer() {
+    try {
+      return Provider.of<PlayerProvider>(context, listen: false);
+    } on ProviderNotFoundException {
+      return null;
+    }
+  }
+
+  PlayerProvider? _tryWatchPlayer() {
+    try {
+      return Provider.of<PlayerProvider>(context);
     } on ProviderNotFoundException {
       return null;
     }
@@ -221,10 +257,16 @@ class _DspStudioScreenState extends State<DspStudioScreen> {
                     ),
                     label: const Text('Funny EQ'),
                     selected: _funnyEqMode,
-                    onSelected: (_) => setState(() {
-                      _funnyEqMode = !_funnyEqMode;
-                      if (_funnyEqMode) _easyMode = false;
-                    }),
+                    onSelected: (_) {
+                      final next = !_funnyEqMode;
+                      setState(() {
+                        _funnyEqMode = next;
+                        if (next) _easyMode = false;
+                      });
+                      if (next && _linkFunnyAudioFx) {
+                        _applyFunnyEqSound(_funnyEqStyle, dsp);
+                      }
+                    },
                     selectedColor: const Color(0xFFFF2E88),
                     backgroundColor: AppColors.oxfordBlue,
                     side: BorderSide(
@@ -368,14 +410,269 @@ class _DspStudioScreenState extends State<DspStudioScreen> {
           onStyleChanged: (style) {
             setState(() => _funnyEqStyle = style);
             _tryReadSettings()?.setFunnyEqStyle(style.name);
+            if (_linkFunnyAudioFx) {
+              _applyFunnyEqSound(style, dsp);
+            }
           },
+        ),
+        const SizedBox(height: 10),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          decoration: BoxDecoration(
+            color: AppColors.oxfordBlue.withValues(alpha: 0.86),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: _linkFunnyAudioFx
+                  ? AppColors.accentBright.withValues(alpha: 0.55)
+                  : AppColors.chipBorder,
+            ),
+          ),
+          child: Row(
+            children: [
+              Icon(
+                _linkFunnyAudioFx
+                    ? Icons.graphic_eq_rounded
+                    : Icons.visibility_outlined,
+                size: 18,
+                color: _linkFunnyAudioFx
+                    ? const Color(0xFF00F5D4)
+                    : AppColors.textSecondary,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      _linkFunnyAudioFx
+                          ? 'Live Audio FX: ${_funnyEqStyle.label}'
+                          : 'Audio FX Unlinked (Visuals Only)',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.textPrimary,
+                      ),
+                    ),
+                    Text(
+                      _linkFunnyAudioFx
+                          ? _funnyEqStyle.audioSummary
+                          : 'Tap switch to apply real DSP audio effects per style',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 10.5,
+                        color: AppColors.accentSoft,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Switch(
+                key: const ValueKey('funny_eq_audio_link_switch'),
+                value: _linkFunnyAudioFx,
+                onChanged: (enabled) {
+                  setState(() => _linkFunnyAudioFx = enabled);
+                  if (enabled) {
+                    _applyFunnyEqSound(_funnyEqStyle, dsp);
+                  } else {
+                    _disableFunnyAudioFx(dsp);
+                  }
+                },
+                activeThumbColor: const Color(0xFF00F5D4),
+                activeTrackColor: AppColors.steelAccent,
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        DspSectionCard(
+          title: 'Cartoon Voice & Funny Audio FX',
+          subtitle: 'Real-time Pitch, Speed, Wobble, Robot & Echo',
+          enabled: cfg.funnyFxEnabled && !dsp.isGlobalBypass,
+          onToggle: (enabled) {
+            setState(() => _linkFunnyAudioFx = enabled);
+            if (enabled) {
+              _applyFunnyEqSound(_funnyEqStyle, dsp);
+            } else {
+              _disableFunnyAudioFx(dsp);
+            }
+          },
+          trailing: TextButton(
+            key: const ValueKey('funny_fx_reset_normal_btn'),
+            onPressed: () => _disableFunnyAudioFx(dsp),
+            child: const Text('Normal 1x'),
+          ),
+          child: Builder(
+            builder: (_) {
+              final player = _tryWatchPlayer();
+              final curSpeed = (player?.playbackSpeed ?? 1.0).clamp(0.5, 2.0);
+              void applyVoicePreset({
+                required double pitch,
+                required double speed,
+                double wobble = 0.0,
+                double robot = 0.0,
+                double echo = 0.0,
+              }) {
+                setState(() => _linkFunnyAudioFx = true);
+                dsp.updateConfig(
+                  cfg.copyWith(
+                    globalBypass: false,
+                    funnyFxEnabled: true,
+                    funnyPitchSemitones: pitch,
+                    funnyWobbleAmount: wobble,
+                    funnyRobotAmount: robot,
+                    funnyEchoAmount: echo,
+                  ),
+                );
+                _tryReadPlayer()?.setPlaybackSpeed(speed);
+              }
+
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        ActionChip(
+                          key: const ValueKey('funny_voice_chipmunk'),
+                          avatar: const Icon(Icons.pets_rounded, size: 15),
+                          label: const Text('Chipmunk'),
+                          onPressed: () => applyVoicePreset(
+                            pitch: 7.5,
+                            speed: 1.28,
+                            wobble: 0.12,
+                            echo: 0.22,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        ActionChip(
+                          key: const ValueKey('funny_voice_monster'),
+                          avatar: const Icon(Icons.bug_report_rounded, size: 15),
+                          label: const Text('Monster'),
+                          onPressed: () => applyVoicePreset(
+                            pitch: -7.5,
+                            speed: 0.80,
+                            wobble: 0.20,
+                            echo: 0.35,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        ActionChip(
+                          key: const ValueKey('funny_voice_robot'),
+                          avatar: const Icon(Icons.smart_toy_rounded, size: 15),
+                          label: const Text('Alien Robot'),
+                          onPressed: () => applyVoicePreset(
+                            pitch: 4.0,
+                            speed: 1.10,
+                            wobble: 0.35,
+                            robot: 0.72,
+                            echo: 0.40,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        ActionChip(
+                          key: const ValueKey('funny_voice_wobble'),
+                          avatar: const Icon(Icons.waves_rounded, size: 15),
+                          label: const Text('Drunk Wobble'),
+                          onPressed: () => applyVoicePreset(
+                            pitch: 1.5,
+                            speed: 0.96,
+                            wobble: 0.95,
+                            echo: 0.28,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  DspSliderTile(
+                    key: const ValueKey('funny_fx_pitch_slider'),
+                    label: 'Cartoon Pitch Shift',
+                    valueText:
+                        '${cfg.funnyPitchSemitones >= 0 ? '+' : ''}${cfg.funnyPitchSemitones.toStringAsFixed(1)} st',
+                    value: cfg.funnyPitchSemitones.clamp(-12.0, 12.0),
+                    min: -12.0,
+                    max: 12.0,
+                    onChanged: (v) => dsp.updateConfig(
+                      cfg.copyWith(
+                        globalBypass: false,
+                        funnyFxEnabled: true,
+                        funnyPitchSemitones: v,
+                      ),
+                    ),
+                  ),
+                  DspSliderTile(
+                    key: const ValueKey('funny_fx_speed_slider'),
+                    label: 'Playback Speed',
+                    valueText: '${curSpeed.toStringAsFixed(2)}x',
+                    value: curSpeed.clamp(0.60, 1.75),
+                    min: 0.60,
+                    max: 1.75,
+                    onChanged: (v) => _tryReadPlayer()?.setPlaybackSpeed(v),
+                  ),
+                  DspSliderTile(
+                    key: const ValueKey('funny_fx_wobble_slider'),
+                    label: 'Drunk Wobble (Warble)',
+                    valueText: '${(cfg.funnyWobbleAmount * 100).round()}%',
+                    value: cfg.funnyWobbleAmount.clamp(0.0, 1.0),
+                    min: 0.0,
+                    max: 1.0,
+                    onChanged: (v) => dsp.updateConfig(
+                      cfg.copyWith(
+                        globalBypass: false,
+                        funnyFxEnabled: true,
+                        funnyWobbleAmount: v,
+                      ),
+                    ),
+                  ),
+                  DspSliderTile(
+                    key: const ValueKey('funny_fx_robot_slider'),
+                    label: 'Robot / Alien Voice',
+                    valueText: '${(cfg.funnyRobotAmount * 100).round()}%',
+                    value: cfg.funnyRobotAmount.clamp(0.0, 1.0),
+                    min: 0.0,
+                    max: 1.0,
+                    onChanged: (v) => dsp.updateConfig(
+                      cfg.copyWith(
+                        globalBypass: false,
+                        funnyFxEnabled: true,
+                        funnyRobotAmount: v,
+                      ),
+                    ),
+                  ),
+                  DspSliderTile(
+                    key: const ValueKey('funny_fx_echo_slider'),
+                    label: 'Cartoon Bouncy Echo',
+                    valueText: '${(cfg.funnyEchoAmount * 100).round()}%',
+                    value: cfg.funnyEchoAmount.clamp(0.0, 1.0),
+                    min: 0.0,
+                    max: 1.0,
+                    onChanged: (v) => dsp.updateConfig(
+                      cfg.copyWith(
+                        globalBypass: false,
+                        funnyFxEnabled: true,
+                        funnyEchoAmount: v,
+                      ),
+                    ),
+                  ),
+                ],
+              );
+            },
+          ),
         ),
         const SizedBox(height: 12),
         DspSectionCard(
           title: 'Live 10-Band Funny EQ Console',
-          subtitle: 'Boost bass, wave mids, or jump treble in real time',
-          enabled: cfg.graphicEqEnabled,
-          onToggle: (v) => dsp.updateConfig(cfg.copyWith(graphicEqEnabled: v)),
+          subtitle: 'Adjusting any bar changes real audio + character posture',
+          enabled: cfg.graphicEqEnabled && !dsp.isGlobalBypass,
+          onToggle: (v) => dsp.updateConfig(
+            cfg.copyWith(
+              globalBypass: false,
+              graphicEqEnabled: v,
+              graphicMode: DspGraphicMode.band10,
+            ),
+          ),
           trailing: TextButton(
             onPressed: dsp.resetGraphicEq,
             child: const Text('Flat'),
@@ -415,18 +712,36 @@ class _DspStudioScreenState extends State<DspStudioScreen> {
                 filterTypes: cfg.graphicBandFilterTypes,
                 preampDb: cfg.preampDb,
                 enabled: cfg.graphicEqEnabled && !dsp.isGlobalBypass,
-                onPreampChanged: (v) =>
-                    dsp.updateConfig(cfg.copyWith(preampDb: v)),
+                onPreampChanged: (v) => dsp.updateConfig(
+                  cfg.copyWith(
+                    globalBypass: false,
+                    graphicEqEnabled: true,
+                    graphicMode: DspGraphicMode.band10,
+                    preampDb: v,
+                  ),
+                ),
                 onBandChanged: (bandIdx, v) {
                   final next = List<double>.from(cfg.graphicBandGainsDb);
                   next[bandIdx] = v;
-                  dsp.updateConfig(cfg.copyWith(graphicBandGainsDb: next));
+                  dsp.updateConfig(
+                    cfg.copyWith(
+                      globalBypass: false,
+                      graphicEqEnabled: true,
+                      graphicMode: DspGraphicMode.band10,
+                      graphicBandGainsDb: next,
+                    ),
+                  );
                 },
                 onFilterTypeChanged: (bandIdx, code) {
                   final nextTypes = List<int>.from(cfg.graphicBandFilterTypes);
                   nextTypes[bandIdx] = code;
                   dsp.updateConfig(
-                    cfg.copyWith(graphicBandFilterTypes: nextTypes),
+                    cfg.copyWith(
+                      globalBypass: false,
+                      graphicEqEnabled: true,
+                      graphicMode: DspGraphicMode.band10,
+                      graphicBandFilterTypes: nextTypes,
+                    ),
                   );
                 },
               ),

@@ -71,6 +71,7 @@ class _FakeTransport implements AudioSyncTransport {
   bool permissionsGranted = true;
   double localVolume = 1.0;
   int speakerChannelMode = 0;
+  int syncOffsetMs = 0;
   bool appBackgrounded = false;
   int resyncTriggeredCount = 0;
   String? pendingPinHash;
@@ -346,6 +347,11 @@ class _FakeTransport implements AudioSyncTransport {
   @override
   Future<void> setSpeakerChannelMode(int mode) async {
     speakerChannelMode = mode;
+  }
+
+  @override
+  Future<void> setSyncOffsetMs(int offsetMs) async {
+    syncOffsetMs = offsetMs;
   }
 
   @override
@@ -820,6 +826,18 @@ void main() {
       hostTransport.ensureState = 'wifi_prompted';
       expect(await hostSync.startSearchingHosts(), isFalse);
       expect(hostSync.lastError?.message, contains('Wi-Fi is OFF'));
+
+      await hostSync.setSyncOffsetMs(160);
+      expect(hostSync.syncOffsetMs, 160);
+      expect(hostTransport.syncOffsetMs, 160);
+
+      await hostSync.setSyncOffsetMs(900);
+      expect(hostSync.syncOffsetMs, 400);
+      expect(hostTransport.syncOffsetMs, 400);
+
+      await hostSync.setSyncOffsetMs(-300);
+      expect(hostSync.syncOffsetMs, -120);
+      expect(hostTransport.syncOffsetMs, -120);
 
       hostSync.dispose();
     },

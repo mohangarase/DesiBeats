@@ -388,6 +388,37 @@ class NativeAudioEngine(
         }
     }
 
+    fun setPcmDiagnosticsEnabled(enabled: Boolean) {
+        if (nativeHandle != 0L) {
+            nativeSetPcmDiagnosticsEnabled(nativeHandle, enabled)
+        }
+    }
+
+    fun readDiagStage3Pcm16(outPcm: ShortArray, maxFrames: Int): Int {
+        if (nativeHandle == 0L) return 0
+        return nativeReadDiagStage3Pcm16(nativeHandle, outPcm, maxFrames)
+    }
+
+    fun getPipelineTelemetry(): Map<String, Long> {
+        if (nativeHandle == 0L) return emptyMap()
+        val arr = LongArray(12)
+        nativeReadPipelineTelemetry(nativeHandle, arr)
+        return mapOf(
+            "xruns" to arr[0],
+            "hostTapDrops" to arr[1],
+            "recvUnderruns" to arr[2],
+            "callbackCount" to arr[3],
+            "avgCallbackUs" to arr[4],
+            "maxCallbackUs" to arr[5],
+            "deadlineMisses" to arr[6],
+            "recvRingMinMs" to arr[7],
+            "recvRingMaxMs" to arr[8],
+            "sampleRate" to arr[9],
+            "framesPerBurst" to arr[10],
+            "bufferSizeFrames" to arr[11]
+        )
+    }
+
     fun getSampleRate(): Int =
         if (nativeHandle == 0L) 48000 else nativeGetSampleRate(nativeHandle)
 
@@ -586,4 +617,11 @@ class NativeAudioEngine(
         crossfadeMs: Int
     ): Boolean
     private external fun nativeGetGaplessAdvancedCount(handle: Long): Int
+    private external fun nativeSetPcmDiagnosticsEnabled(handle: Long, enabled: Boolean)
+    private external fun nativeReadDiagStage3Pcm16(
+        handle: Long,
+        outPcm: ShortArray,
+        maxFrames: Int
+    ): Int
+    private external fun nativeReadPipelineTelemetry(handle: Long, out12: LongArray)
 }

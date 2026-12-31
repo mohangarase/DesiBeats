@@ -124,6 +124,7 @@ constexpr int32_t kChannels = 2;
 constexpr int32_t kMaxCallbackFrames = 4096;
 constexpr size_t kRingCapacityFloats = 524288;  // ~5.46s stereo @ 48 kHz per deck (power of 2)
 constexpr size_t kHostTapCapacityFloats = 131072;
+constexpr size_t kDiagStage3CapacityFloats = 262144; // ~2.73s stereo @ 48 kHz (SPSC lock-free)
 
 class AndroidAudioPipeline {
  public:
@@ -132,6 +133,7 @@ class AndroidAudioPipeline {
         ringBuffer_(kRingCapacityFloats),
         crossfadeRing_(kRingCapacityFloats),
         hostTapRing_(kHostTapCapacityFloats),
+        diagStage3Ring_(kDiagStage3CapacityFloats),
         callbackScratch_(kMaxCallbackFrames * kChannels, 0.0f),
         crossfadeScratch_(kMaxCallbackFrames * kChannels, 0.0f),
         rateWorkBuf_((kMaxCallbackFrames * 3 + 16) * kChannels, 0.0f),
@@ -408,6 +410,63 @@ class AndroidAudioPipeline {
     return frames;
   }
 
+  void setDiagCaptureEnabled(bool enabled) noexcept {
+    if (enabled) {
+      diagCaptureEnabled_.store(false, std::memory_order_release);
+      diagStage3ResetRequested_.store(true, std::memory_order_release);
+      hostTapWriteCount_.store(0, std::memory_order_relaxed);
+      hostTapDropCount_.store(0, std::memory_order_relaxed);
+      recvUnderrunCount_.store(0, std::memory_order_relaxed);
+      callbackCount_.store(0, std::memory_order_relaxed);
+      callbackTotalNs_.store(0, std::memory_order_relaxed);
+      callbackMaxNs_.store(0, std::memory_order_relaxed);
+      callbackDeadlineMisses_.store(0, std::memory_order_relaxed);
+      recvMinOccupancyMs_.store(999999, std::memory_order_relaxed);
+      recvMaxOccupancyMs_.store(0, std::memory_order_relaxed);
+      diagCaptureEnabled_.store(true, std::memory_order_release);
+    } else {
+      diagCaptureEnabled_.store(false, std::memory_order_release);
+    }
+  }
+
+  int32_t readDiagStage3Pcm16(int16_t* dst, int32_t maxFrames) noexcept {
+    if (!dst || maxFrames <= 0) return 0;
+    float tmp[4096 * kChannels];
+    if (diagStage3ResetRequested_.exchange(false, std::memory_order_acq_rel)) {
+      while (diagStage3Ring_.read(tmp, sizeof(tmp) / sizeof(tmp[0])) > 0) {}
+    }
+    const size_t wanted = static_cast<size_t>(maxFrames * kChannels);
+    const size_t capped = std::min(wanted, sizeof(tmp) / sizeof(tmp[0]));
+    const size_t got = diagStage3Ring_.read(tmp, capped);
+    const int32_t frames = static_cast<int32_t>(got / kChannels);
+    for (int32_t i = 0; i < frames * kChannels; ++i) {
+      const float s = std::clamp(tmp[i], -1.0f, 1.0f);
+      dst[i] = static_cast<int16_t>(std::lrintf(s * 32767.0f));
+    }
+    return frames;
+  }
+
+  void readTelemetry(int64_t* out12) noexcept {
+    if (!out12) return;
+    const uint64_t cbs = callbackCount_.load(std::memory_order_relaxed);
+    const uint64_t totNs = callbackTotalNs_.load(std::memory_order_relaxed);
+    const uint64_t avgUs = cbs > 0 ? (totNs / cbs) / 1000ULL : 0ULL;
+    const uint64_t maxUs = callbackMaxNs_.load(std::memory_order_relaxed) / 1000ULL;
+    const uint32_t minOcc = recvMinOccupancyMs_.load(std::memory_order_relaxed);
+    out12[0] = static_cast<int64_t>(xrunCount());
+    out12[1] = static_cast<int64_t>(hostTapDropCount_.load(std::memory_order_relaxed));
+    out12[2] = static_cast<int64_t>(recvUnderrunCount_.load(std::memory_order_relaxed));
+    out12[3] = static_cast<int64_t>(cbs);
+    out12[4] = static_cast<int64_t>(avgUs);
+    out12[5] = static_cast<int64_t>(maxUs);
+    out12[6] = static_cast<int64_t>(callbackDeadlineMisses_.load(std::memory_order_relaxed));
+    out12[7] = minOcc == 999999 ? 0 : static_cast<int64_t>(minOcc);
+    out12[8] = static_cast<int64_t>(recvMaxOccupancyMs_.load(std::memory_order_relaxed));
+    out12[9] = static_cast<int64_t>(outputSampleRate_.load(std::memory_order_acquire));
+    out12[10] = static_cast<int64_t>(framesPerBurst_.load(std::memory_order_acquire));
+    out12[11] = static_cast<int64_t>(streamBufferSizeFrames_.load(std::memory_order_acquire));
+  }
+
   void enterReceiverMode(bool autoPlay) {
     {
       std::lock_guard<std::mutex> lock(cmdMutex_);
@@ -619,17 +678,29 @@ class AndroidAudioPipeline {
   aaudio_data_callback_result_t onAudioCallback(
       float* outputInterleaved,
       int32_t numFrames) noexcept {
+    const auto cbStart = std::chrono::steady_clock::now();
     const int32_t safeFrames = std::min(numFrames, kMaxCallbackFrames);
     const size_t floatsNeeded = static_cast<size_t>(safeFrames * kChannels);
+    const bool diagActive = diagCaptureEnabled_.load(std::memory_order_acquire);
+    const bool isRecv = receiverMode_.load(std::memory_order_acquire);
 
     float* dry = callbackScratch_.data();
     size_t readFloats = 0;
 
     if (playing_.load(std::memory_order_acquire)) {
       auto& mainRing = readRing();
+      if (isRecv && diagActive) {
+        const uint32_t occMs = static_cast<uint32_t>(receiverBufferedMs());
+        uint32_t prevMin = recvMinOccupancyMs_.load(std::memory_order_relaxed);
+        while (occMs < prevMin && !recvMinOccupancyMs_.compare_exchange_weak(
+                   prevMin, occMs, std::memory_order_relaxed)) {}
+        uint32_t prevMax = recvMaxOccupancyMs_.load(std::memory_order_relaxed);
+        while (occMs > prevMax && !recvMaxOccupancyMs_.compare_exchange_weak(
+                   prevMax, occMs, std::memory_order_relaxed)) {}
+      }
       const double rate = std::clamp(
           static_cast<double>(playbackSpeed_.load(std::memory_order_relaxed)) *
-              (receiverMode_.load(std::memory_order_acquire)
+              (isRecv
                    ? static_cast<double>(driftRatio_.load(std::memory_order_relaxed))
                    : 1.0),
           0.5,
@@ -652,6 +723,9 @@ class AndroidAudioPipeline {
             : 0;
         readFloats = prefixFloats + ringGot;
         if (readFloats < floatsNeeded) {
+          if (isRecv) {
+            recvUnderrunCount_.fetch_add(1, std::memory_order_relaxed);
+          }
           std::memset(dry + readFloats, 0, (floatsNeeded - readFloats) * sizeof(float));
           if (!receiverMode_.load(std::memory_order_acquire) &&
               decoderEof_.load(std::memory_order_acquire) &&
@@ -707,6 +781,9 @@ class AndroidAudioPipeline {
           framesPlayedSinceSeek_.fetch_add(static_cast<uint64_t>(advFrames), std::memory_order_relaxed);
           readFloats = floatsNeeded;
         } else {
+          if (isRecv) {
+            recvUnderrunCount_.fetch_add(1, std::memory_order_relaxed);
+          }
           const size_t outFrames = std::min(static_cast<size_t>(safeFrames), rateBufferedFrames_);
           if (outFrames > 0) {
             std::memcpy(dry, rateWorkBuf_.data(), outFrames * kChannels * sizeof(float));
@@ -778,8 +855,12 @@ class AndroidAudioPipeline {
 
       if (readFloats > 0 &&
           hostTapEnabled_.load(std::memory_order_acquire) &&
-          !receiverMode_.load(std::memory_order_acquire)) {
-        hostTapRing_.write(dry, floatsNeeded);
+          !isRecv) {
+        const size_t tapWritten = hostTapRing_.write(dry, floatsNeeded);
+        hostTapWriteCount_.fetch_add(1, std::memory_order_relaxed);
+        if (tapWritten < floatsNeeded) {
+          hostTapDropCount_.fetch_add(1, std::memory_order_relaxed);
+        }
         lastTappedPosMs_.store(positionMs(), std::memory_order_release);
       }
     } else {
@@ -825,9 +906,30 @@ class AndroidAudioPipeline {
 
     dspEngine_.processInterleaved(dry, outputInterleaved, safeFrames, kChannels);
 
+    if (diagActive && playing_.load(std::memory_order_relaxed)) {
+      diagStage3Ring_.write(outputInterleaved, floatsNeeded);
+    }
+
     if (numFrames > safeFrames) {
       const size_t rem = static_cast<size_t>((numFrames - safeFrames) * kChannels);
       std::memset(outputInterleaved + floatsNeeded, 0, rem * sizeof(float));
+    }
+
+    if (diagActive) {
+      const auto cbEnd = std::chrono::steady_clock::now();
+      const uint64_t durNs = static_cast<uint64_t>(
+          std::chrono::duration_cast<std::chrono::nanoseconds>(cbEnd - cbStart).count());
+      callbackCount_.fetch_add(1, std::memory_order_relaxed);
+      callbackTotalNs_.fetch_add(durNs, std::memory_order_relaxed);
+      uint64_t prevMax = callbackMaxNs_.load(std::memory_order_relaxed);
+      while (durNs > prevMax && !callbackMaxNs_.compare_exchange_weak(
+                 prevMax, durNs, std::memory_order_relaxed)) {}
+      const int32_t sr = std::max(8000, outputSampleRate_.load(std::memory_order_relaxed));
+      const uint64_t budgetNs =
+          (static_cast<uint64_t>(safeFrames) * 1000000000ULL) / static_cast<uint64_t>(sr);
+      if (durNs > budgetNs) {
+        callbackDeadlineMisses_.fetch_add(1, std::memory_order_relaxed);
+      }
     }
     return kAAudioCallbackContinue;
   }
@@ -868,6 +970,9 @@ class AndroidAudioPipeline {
 
     outputSampleRate_.store(sr, std::memory_order_release);
     framesPerBurst_.store(burst, std::memory_order_release);
+    streamBufferSizeFrames_.store(
+        aaudio_.streamGetBufferSizeInFrames(nextStream),
+        std::memory_order_release);
     dspEngine_.prepare(static_cast<double>(sr), kMaxCallbackFrames);
 
     stream_ = nextStream;
@@ -1390,6 +1495,7 @@ class AndroidAudioPipeline {
   desibeats::LockFreePcmRingBuffer ringBuffer_;
   desibeats::LockFreePcmRingBuffer crossfadeRing_;
   desibeats::LockFreePcmRingBuffer hostTapRing_;
+  desibeats::LockFreePcmRingBuffer diagStage3Ring_;
   std::vector<float> callbackScratch_;
   std::vector<float> crossfadeScratch_;
   std::vector<float> rateWorkBuf_;
@@ -1420,7 +1526,20 @@ class AndroidAudioPipeline {
   std::atomic<bool> decoderIdle_{true};
   std::atomic<bool> hostTapEnabled_{false};
   std::atomic<bool> hostTapResetRequested_{false};
+  std::atomic<bool> diagCaptureEnabled_{false};
+  std::atomic<bool> diagStage3ResetRequested_{false};
   std::atomic<bool> gaplessEnabled_{true};
+
+  std::atomic<uint64_t> hostTapWriteCount_{0};
+  std::atomic<uint64_t> hostTapDropCount_{0};
+  std::atomic<uint64_t> recvUnderrunCount_{0};
+  std::atomic<uint64_t> callbackCount_{0};
+  std::atomic<uint64_t> callbackTotalNs_{0};
+  std::atomic<uint64_t> callbackMaxNs_{0};
+  std::atomic<uint64_t> callbackDeadlineMisses_{0};
+  std::atomic<uint32_t> recvMinOccupancyMs_{999999};
+  std::atomic<uint32_t> recvMaxOccupancyMs_{0};
+  std::atomic<int32_t> streamBufferSizeFrames_{0};
 
   std::atomic<int32_t> activeDeckIndex_{0};
   std::atomic<int32_t> writeDeckIndex_{0};
@@ -1830,6 +1949,52 @@ Java_com_velour_music_velour_1music_NativeAudioEngine_nativeGetGaplessAdvancedCo
     jlong handle) {
   auto* p = reinterpret_cast<AndroidAudioPipeline*>(handle);
   return p ? static_cast<jint>(p->gaplessAdvancedCount()) : 0;
+}
+
+JNIEXPORT void JNICALL
+Java_com_velour_music_velour_1music_NativeAudioEngine_nativeSetPcmDiagnosticsEnabled(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jlong handle,
+    jboolean enabled) {
+  if (auto* p = reinterpret_cast<AndroidAudioPipeline*>(handle)) {
+    p->setDiagCaptureEnabled(enabled == JNI_TRUE);
+  }
+}
+
+JNIEXPORT jint JNICALL
+Java_com_velour_music_velour_1music_NativeAudioEngine_nativeReadDiagStage3Pcm16(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jlong handle,
+    jshortArray outPcm,
+    jint maxFrames) {
+  auto* p = reinterpret_cast<AndroidAudioPipeline*>(handle);
+  if (!p || !outPcm || maxFrames <= 0) return 0;
+  const jsize arrLen = env->GetArrayLength(outPcm);
+  const jint safeFrames = std::min<jint>(maxFrames, arrLen / kChannels);
+  if (safeFrames <= 0) return 0;
+  jshort* dst = env->GetShortArrayElements(outPcm, nullptr);
+  if (!dst) return 0;
+  const int32_t readFrames =
+      p->readDiagStage3Pcm16(reinterpret_cast<int16_t*>(dst), safeFrames);
+  env->ReleaseShortArrayElements(outPcm, dst, 0);
+  return static_cast<jint>(readFrames);
+}
+
+JNIEXPORT void JNICALL
+Java_com_velour_music_velour_1music_NativeAudioEngine_nativeReadPipelineTelemetry(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jlong handle,
+    jlongArray out12) {
+  auto* p = reinterpret_cast<AndroidAudioPipeline*>(handle);
+  if (!p || !out12 || env->GetArrayLength(out12) < 12) return;
+  jlong* dst = env->GetLongArrayElements(out12, nullptr);
+  if (!dst) return;
+  static_assert(sizeof(jlong) == sizeof(int64_t), "jlong must be 64-bit");
+  p->readTelemetry(reinterpret_cast<int64_t*>(dst));
+  env->ReleaseLongArrayElements(out12, dst, 0);
 }
 
 }  // extern "C"

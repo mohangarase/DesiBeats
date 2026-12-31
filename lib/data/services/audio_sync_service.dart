@@ -68,6 +68,10 @@ abstract class AudioSyncTransport {
 
   Future<void> setAppBackgrounded(bool inBackground);
 
+  Future<Map<String, dynamic>> startPcmDiagnostics({int durationSeconds = 8});
+
+  Future<Map<String, dynamic>> stopPcmDiagnostics();
+
   void dispose();
 }
 
@@ -331,6 +335,35 @@ class MethodChannelAudioSyncTransport implements AudioSyncTransport {
         'inBackground': inBackground,
       });
     } catch (_) {}
+  }
+
+  @override
+  Future<Map<String, dynamic>> startPcmDiagnostics({
+    int durationSeconds = 8,
+  }) async {
+    if (!isSupportedPlatform) return const {};
+    try {
+      final raw = await _channel.invokeMapMethod<String, dynamic>(
+        'startPcmDiagnostics',
+        {'durationSeconds': durationSeconds},
+      );
+      return raw ?? const {};
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  @override
+  Future<Map<String, dynamic>> stopPcmDiagnostics() async {
+    if (!isSupportedPlatform) return const {};
+    try {
+      final raw = await _channel.invokeMapMethod<String, dynamic>(
+        'stopPcmDiagnostics',
+      );
+      return raw ?? const {};
+    } catch (_) {
+      return const {};
+    }
   }
 
   @override

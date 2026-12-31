@@ -366,6 +366,13 @@ class MainActivity : FlutterActivity() {
                     syncMgr.setAppInBackground(inBg)
                     result.success(null)
                 }
+                "startPcmDiagnostics" -> {
+                    val sec = (call.argument<Number>("durationSeconds") ?: 8).toInt()
+                    result.success(syncMgr.startPcmDiagnostics(sec))
+                }
+                "stopPcmDiagnostics" -> {
+                    result.success(syncMgr.stopPcmDiagnostics())
+                }
                 else -> result.notImplemented()
             }
         }

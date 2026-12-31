@@ -386,6 +386,19 @@ class _FakeTransport implements AudioSyncTransport {
   }
 
   @override
+  Future<Map<String, dynamic>> startPcmDiagnostics({
+    int durationSeconds = 8,
+  }) async =>
+      {'running': true, 'durationSeconds': durationSeconds};
+
+  @override
+  Future<Map<String, dynamic>> stopPcmDiagnostics() async => {
+        'sampleRate': 48000,
+        'xruns': 0,
+        'recvUnderruns': 0,
+      };
+
+  @override
   void dispose() {
     _controller.close();
   }

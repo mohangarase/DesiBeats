@@ -83,7 +83,10 @@ class AudioJitterBuffer(
      * concealment frame if a gap was skipped by bounded jitter tolerance.
      */
     @Synchronized
-    fun pollNextOrConceal(minBufferedPackets: Int): PollResult? {
+    fun pollNextOrConceal(
+        minBufferedPackets: Int,
+        allowConcealment: Boolean = true
+    ): PollResult? {
         if (queue.isEmpty()) return null
         if (nextExpectedSeq < 0L) {
             if (queue.size < minBufferedPackets) return null
@@ -104,7 +107,11 @@ class AudioJitterBuffer(
 
         val earliest = queue.firstKey()
         val gap = earliest - nextExpectedSeq
-        // Wait up to 3 polls (~12ms) for slightly out-of-order packets before concealing
+        // If C++ ring buffer still has ample audio, wait patiently for late Wi-Fi packets before concealing
+        if (!allowConcealment && gap in 1..4 && queue.size < maxQueuePackets - 4) {
+            return null
+        }
+        // Otherwise wait up to 3 polls (~12ms) for slightly out-of-order packets before concealing
         if (gap in 1..2 && queue.size < minBufferedPackets && gapWaitCount < 3) {
             gapWaitCount++
             return null

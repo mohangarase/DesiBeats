@@ -142,6 +142,7 @@ class MultiDeviceSyncManager(
     private var clockSyncThread: Thread? = null
     private var connectedHostAddress: InetAddress? = null
     private val jitterBuffer = AudioJitterBuffer()
+    private val diagRecorder = SyncPcmDiagnostics(context, nativeAudioEngine)
 
     // Authoritative timeline / clock synchronization state
     @Volatile
@@ -984,6 +985,30 @@ class MultiDeviceSyncManager(
         }
     }
 
+    fun startPcmDiagnostics(durationSeconds: Int = 8): Map<String, Any?> {
+        val isHostRole = role.get() == Role.HOST.ordinal
+        val dir = diagRecorder.start(isHost = isHostRole, durationSeconds = durationSeconds)
+        val safeSec = durationSeconds.coerceIn(2, 20)
+        mainHandler.postDelayed({
+            if (diagRecorder.isRecording.get()) {
+                val report = diagRecorder.stop()
+                emitEvent("pcm_diagnostics_report", report)
+            }
+        }, safeSec * 1000L)
+        return mapOf(
+            "running" to true,
+            "dir" to dir,
+            "durationSeconds" to safeSec,
+            "role" to if (isHostRole) "host" else "receiver"
+        )
+    }
+
+    fun stopPcmDiagnostics(): Map<String, Any?> {
+        val report = diagRecorder.stop()
+        emitEvent("pcm_diagnostics_report", report)
+        return report
+    }
+
     fun triggerResyncSnapshot() {
         if (role.get() != Role.HOST.ordinal) return
         val snap = lastPlaybackStateJson ?: return
@@ -1058,6 +1083,10 @@ class MultiDeviceSyncManager(
         beaconListenerRunning.set(false)
         serviceRequestActive.set(false)
         clockSynced.set(false)
+        if (diagRecorder.isRecording.get()) {
+            val report = diagRecorder.stop()
+            emitEvent("pcm_diagnostics_report", report)
+        }
         nativeAudioEngine.setHostTapEnabled(false)
         if (prevRole == Role.RECEIVER) {
             nativeAudioEngine.exitReceiverMode()
@@ -1324,6 +1353,7 @@ class MultiDeviceSyncManager(
                     }
                     val seq = udpSequence.getAndIncrement()
                     val sr = nativeAudioEngine.getSampleRate()
+                    diagRecorder.recordHostPreAdpcm(pcmBuf, filledFrames, filledFrames)
                     val len = AudioSyncPacketCodec.encodePacket(
                         sessionHash = sessionHash,
                         sequence = seq,
@@ -1661,6 +1691,7 @@ class MultiDeviceSyncManager(
             try {
                 val sock = DatagramSocket(null).apply {
                     reuseAddress = true
+                    receiveBufferSize = 256 * 1024
                     bind(InetSocketAddress(RECEIVER_UDP_PORT))
                 }
                 findWifiNetwork()?.let { net ->
@@ -1673,11 +1704,13 @@ class MultiDeviceSyncManager(
                     sock.receive(dp)
                     val decoded = AudioSyncPacketCodec.decodePacket(dp.data, dp.length, sessionHash)
                     if (decoded == null) {
+                        diagRecorder.recordUdpDecodeFailure()
                         if (decodeErrorCount.incrementAndGet() % 25 == 1) {
                             emitError("DECODE_ERROR", "Malformed or corrupted UDP audio packet dropped")
                         }
                         continue
                     }
+                    diagRecorder.recordUdpPacketArrival(decoded.sequence)
                     jitterBuffer.offer(decoded)
                 }
             } catch (_: Throwable) {
@@ -1712,12 +1745,17 @@ class MultiDeviceSyncManager(
                         }
                     }
 
-                    val polled = jitterBuffer.pollNextOrConceal(TARGET_JITTER_PACKETS)
+                    val allowConceal = nativeAudioEngine.getReceiverBufferedMs() < 35
+                    val polled = jitterBuffer.pollNextOrConceal(
+                        TARGET_JITTER_PACKETS,
+                        allowConcealment = allowConceal
+                    )
                     if (polled == null) {
                         Thread.sleep(4)
                         continue
                     }
                     val pkt = polled.packet
+                    diagRecorder.recordReceiverPostAdpcm(pkt.pcmInterleaved, pkt.frameCount, polled.concealed)
                     nativeAudioEngine.pushReceiverPcm16(
                         pcm = pkt.pcmInterleaved,
                         frameCount = pkt.frameCount,

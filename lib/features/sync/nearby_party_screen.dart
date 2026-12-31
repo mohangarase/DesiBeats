@@ -977,8 +977,67 @@ class _NearbyPartyScreenState extends State<NearbyPartyScreen> {
             ],
           ),
         ),
+        const SizedBox(height: 10),
+        _PartyCard(
+          title: '3-Point PCM Distortion Diagnostics',
+          subtitle: sync.pcmDiagnosticsRunning
+              ? 'Recording Stage 1/2/3 WAVs + AAudio/UDP telemetry (8s)...'
+              : 'Records Host pre-ADPCM, Recv post-ADPCM & Recv pre-AAudio WAVs',
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: ElevatedButton.icon(
+                      key: const ValueKey('party_diag_btn'),
+                      onPressed: sync.isSessionActive
+                          ? (sync.pcmDiagnosticsRunning
+                              ? sync.stopPcmDiagnostics
+                              : () => sync.startPcmDiagnostics())
+                          : null,
+                      icon: Icon(
+                        sync.pcmDiagnosticsRunning
+                            ? Icons.stop_rounded
+                            : Icons.analytics_rounded,
+                      ),
+                      label: Text(
+                        sync.pcmDiagnosticsRunning
+                            ? 'Stop & Report'
+                            : 'Capture 8s PCM',
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              if (sync.lastPcmDiagnosticReport != null) ...[
+                const SizedBox(height: 10),
+                Text(
+                  _formatDiagSummary(sync.lastPcmDiagnosticReport!),
+                  style: const TextStyle(
+                    fontSize: 11.5,
+                    color: AppColors.textSecondary,
+                    height: 1.4,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
       ],
     );
+  }
+
+  String _formatDiagSummary(Map<String, dynamic> r) {
+    return 'SR=${r['sampleRate']}Hz • Burst=${r['framesPerBurst']} • Buf=${r['bufferSizeFrames']}\n'
+        'AAudio XRuns=${r['xruns']} • DeadlineMiss=${r['deadlineMisses']} • '
+        'Cb=${r['avgCallbackUs']}us (max ${r['maxCallbackUs']}us)\n'
+        'RecvRing=${r['recvRingMinMs']}..${r['recvRingMaxMs']}ms • Underruns=${r['recvUnderruns']} • HostTapDrops=${r['hostTapDrops']}\n'
+        'UDP rx=${r['udpPacketsReceived']} • Gaps=${r['udpSequenceGaps']} (max ${r['udpMaxGap']}) • '
+        'OOO=${r['udpOutOfOrder']} • Dup=${r['udpDuplicates']} • PLC=${r['plcConcealedCount']}\n'
+        'S1 Disc/Zero=${r['stage1Discontinuities']}/${r['stage1ZeroDrops']} • '
+        'S2 Disc/Zero=${r['stage2Discontinuities']}/${r['stage2ZeroDrops']} • '
+        'S3 Disc/Zero=${r['stage3Discontinuities']}/${r['stage3ZeroDrops']}';
   }
 }
 

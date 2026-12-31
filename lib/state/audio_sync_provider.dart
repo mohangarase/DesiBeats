@@ -96,6 +96,8 @@ class AudioSyncProvider extends ChangeNotifier
   SyncError? _lastError;
   HotspotShareInfo? _hotspotShareInfo;
   String? _connectingDeviceId;
+  bool _pcmDiagnosticsRunning = false;
+  Map<String, dynamic>? _lastPcmDiagnosticReport;
 
   // Core Sync Getters
   SyncRole get role => _role;
@@ -106,6 +108,9 @@ class AudioSyncProvider extends ChangeNotifier
   int get generation => _generation;
   HotspotShareInfo? get hotspotShareInfo => _hotspotShareInfo;
   String? get connectingDeviceId => _connectingDeviceId;
+  bool get pcmDiagnosticsRunning => _pcmDiagnosticsRunning;
+  Map<String, dynamic>? get lastPcmDiagnosticReport =>
+      _lastPcmDiagnosticReport;
   bool get isSessionActive =>
       _role != SyncRole.none && _status != SyncSessionStatus.idle;
   bool get isHost => _role == SyncRole.host;
@@ -345,6 +350,27 @@ class AudioSyncProvider extends ChangeNotifier
   }
 
   Future<bool> openWifiSettings() => _transport.openWifiSettings();
+
+  Future<void> startPcmDiagnostics({int durationSeconds = 8}) async {
+    _pcmDiagnosticsRunning = true;
+    notifyListeners();
+    final res = await _transport.startPcmDiagnostics(
+      durationSeconds: durationSeconds,
+    );
+    if (res.isEmpty) {
+      _pcmDiagnosticsRunning = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> stopPcmDiagnostics() async {
+    final report = await _transport.stopPcmDiagnostics();
+    _pcmDiagnosticsRunning = false;
+    if (report.isNotEmpty) {
+      _lastPcmDiagnosticReport = report;
+    }
+    notifyListeners();
+  }
 
   Future<bool> _beginHostSessionInternal({
     String? deviceName,
@@ -1269,6 +1295,11 @@ class AudioSyncProvider extends ChangeNotifier
 
       case 'sync_diagnostics':
         _diagnostics = SyncDiagnostics.fromMap(data);
+        notifyListeners();
+
+      case 'pcm_diagnostics_report':
+        _pcmDiagnosticsRunning = false;
+        _lastPcmDiagnosticReport = Map<String, dynamic>.from(data);
         notifyListeners();
 
       case 'sync_error':

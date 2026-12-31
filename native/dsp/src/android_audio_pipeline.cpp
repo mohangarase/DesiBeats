@@ -124,6 +124,7 @@ constexpr int32_t kChannels = 2;
 constexpr int32_t kMaxCallbackFrames = 4096;
 constexpr size_t kRingCapacityFloats = 524288;  // ~5.46s stereo @ 48 kHz per deck (power of 2)
 constexpr size_t kHostTapCapacityFloats = 131072;
+constexpr size_t kHostDelayCapFrames = 16384; // >340ms @ 48 kHz (power of 2)
 constexpr size_t kDiagStage3CapacityFloats = 262144; // ~2.73s stereo @ 48 kHz (SPSC lock-free)
 
 class AndroidAudioPipeline {
@@ -133,6 +134,7 @@ class AndroidAudioPipeline {
         ringBuffer_(kRingCapacityFloats),
         crossfadeRing_(kRingCapacityFloats),
         hostTapRing_(kHostTapCapacityFloats),
+        hostDelayBuf_(kHostDelayCapFrames * kChannels, 0.0f),
         diagStage3Ring_(kDiagStage3CapacityFloats),
         callbackScratch_(kMaxCallbackFrames * kChannels, 0.0f),
         crossfadeScratch_(kMaxCallbackFrames * kChannels, 0.0f),
@@ -220,6 +222,7 @@ class AndroidAudioPipeline {
     durationMs_.store(0, std::memory_order_release);
     seekBaseUs_.store(0, std::memory_order_release);
     framesPlayedSinceSeek_.store(0, std::memory_order_release);
+    hostDelayClearRequested_.store(true, std::memory_order_release);
     cmdCv_.notify_all();
     return true;
   }
@@ -322,6 +325,7 @@ class AndroidAudioPipeline {
     const int64_t clamped = std::max<int64_t>(0, positionMs);
     seekBaseUs_.store(clamped * 1000LL, std::memory_order_release);
     framesPlayedSinceSeek_.store(0, std::memory_order_release);
+    hostDelayClearRequested_.store(true, std::memory_order_release);
     {
       std::lock_guard<std::mutex> lock(cmdMutex_);
       cmdSeekMs_ = clamped;
@@ -332,6 +336,7 @@ class AndroidAudioPipeline {
 
   void stop() {
     playing_.store(false, std::memory_order_release);
+    hostDelayClearRequested_.store(true, std::memory_order_release);
     {
       std::lock_guard<std::mutex> lock(cmdMutex_);
       cmdStop_ = true;
@@ -385,6 +390,10 @@ class AndroidAudioPipeline {
     }
     hostTapResetRequested_.store(true, std::memory_order_release);
     hostTapEnabled_.store(true, std::memory_order_release);
+  }
+
+  void setHostSyncDelayMs(int32_t delayMs) noexcept {
+    hostDelayTargetMs_.store(std::clamp(delayMs, 0, 120), std::memory_order_release);
   }
 
   int32_t readHostTapPcm16(int16_t* dst, int32_t maxFrames, int64_t* outPosMs) noexcept {
@@ -511,6 +520,9 @@ class AndroidAudioPipeline {
       lastDryL_ = 0.0f;
       lastDryR_ = 0.0f;
       inUnderrun_ = false;
+      hostDelayTargetMs_.store(0, std::memory_order_release);
+      hostDelayFade_ = 0.0f;
+      hostDelayClearRequested_.store(true, std::memory_order_release);
     }
     LOGI("enterReceiverMode(autoPlay=%d) receiverMode=1", autoPlay ? 1 : 0);
     playing_.store(autoPlay, std::memory_order_release);
@@ -916,11 +928,51 @@ class AndroidAudioPipeline {
         }
         lastTappedPosMs_.store(positionMs(), std::memory_order_release);
       }
+
+      // Optional Host-speaker alignment delay (only when >=1 Receiver is connected)
+      if (!isRecv) {
+        if (hostDelayClearRequested_.exchange(false, std::memory_order_acq_rel)) {
+          std::fill(hostDelayBuf_.begin(), hostDelayBuf_.end(), 0.0f);
+          hostDelayWritePos_ = 0;
+        }
+        const int32_t delayMs = hostDelayTargetMs_.load(std::memory_order_relaxed);
+        const int32_t sr = std::max(8000, outputSampleRate_.load(std::memory_order_relaxed));
+        const size_t delayFrames = delayMs > 0
+            ? std::min<size_t>(
+                  static_cast<size_t>((static_cast<int64_t>(sr) * delayMs) / 1000LL),
+                  kHostDelayCapFrames - static_cast<size_t>(safeFrames) - 1)
+            : 0;
+        const float targetFade = delayMs > 0 ? 1.0f : 0.0f;
+        const bool applyDelay = delayMs > 0 || hostDelayFade_ > 0.001f;
+        constexpr size_t kDelayMask = kHostDelayCapFrames - 1;
+
+        for (int32_t f = 0; f < safeFrames; ++f) {
+          const float liveL = dry[f * 2];
+          const float liveR = dry[f * 2 + 1];
+          const size_t wSlot = (hostDelayWritePos_ & kDelayMask) * 2;
+          hostDelayBuf_[wSlot] = liveL;
+          hostDelayBuf_[wSlot + 1] = liveR;
+          if (applyDelay) {
+            const size_t rPos = (hostDelayWritePos_ - delayFrames) & kDelayMask;
+            const size_t rSlot = rPos * 2;
+            const float delL = hostDelayBuf_[rSlot];
+            const float delR = hostDelayBuf_[rSlot + 1];
+            hostDelayFade_ += (targetFade - hostDelayFade_) * 0.0015f;
+            if (hostDelayFade_ < 0.0005f && targetFade == 0.0f) hostDelayFade_ = 0.0f;
+            dry[f * 2] = liveL * (1.0f - hostDelayFade_) + delL * hostDelayFade_;
+            dry[f * 2 + 1] = liveR * (1.0f - hostDelayFade_) + delR * hostDelayFade_;
+          }
+          ++hostDelayWritePos_;
+        }
+      }
     } else {
       std::memset(dry, 0, floatsNeeded * sizeof(float));
       lastDryL_ = 0.0f;
       lastDryR_ = 0.0f;
       inUnderrun_ = false;
+      hostDelayTargetMs_.store(0, std::memory_order_release);
+      hostDelayFade_ = 0.0f;
+      hostDelayClearRequested_.store(true, std::memory_order_release);
     }
 
     const float targetDuck = targetDuckGain_.load(std::memory_order_relaxed);
@@ -1559,6 +1611,7 @@ class AndroidAudioPipeline {
   desibeats::LockFreePcmRingBuffer ringBuffer_;
   desibeats::LockFreePcmRingBuffer crossfadeRing_;
   desibeats::LockFreePcmRingBuffer hostTapRing_;
+  std::vector<float> hostDelayBuf_;
   desibeats::LockFreePcmRingBuffer diagStage3Ring_;
   std::vector<float> callbackScratch_;
   std::vector<float> crossfadeScratch_;
@@ -1590,6 +1643,10 @@ class AndroidAudioPipeline {
   std::atomic<bool> decoderIdle_{true};
   std::atomic<bool> hostTapEnabled_{false};
   std::atomic<bool> hostTapResetRequested_{false};
+  std::atomic<int32_t> hostDelayTargetMs_{0};
+  std::atomic<bool> hostDelayClearRequested_{false};
+  size_t hostDelayWritePos_{0};
+  float hostDelayFade_{0.0f};
   std::atomic<bool> diagCaptureEnabled_{false};
   std::atomic<bool> diagStage3ResetRequested_{false};
   std::atomic<bool> gaplessEnabled_{true};
@@ -1846,6 +1903,17 @@ Java_com_velour_music_velour_1music_NativeAudioEngine_nativeSetHostTapEnabled(
     jboolean enabled) {
   if (auto* p = reinterpret_cast<AndroidAudioPipeline*>(handle)) {
     p->setHostTapEnabled(enabled == JNI_TRUE);
+  }
+}
+
+JNIEXPORT void JNICALL
+Java_com_velour_music_velour_1music_NativeAudioEngine_nativeSetHostSyncDelayMs(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jlong handle,
+    jint delayMs) {
+  if (auto* p = reinterpret_cast<AndroidAudioPipeline*>(handle)) {
+    p->setHostSyncDelayMs(delayMs);
   }
 }
 

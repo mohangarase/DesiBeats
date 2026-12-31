@@ -324,6 +324,12 @@ class NativeAudioEngine(
         }
     }
 
+    fun setHostSyncDelayMs(delayMs: Int) {
+        if (nativeHandle != 0L) {
+            nativeSetHostSyncDelayMs(nativeHandle, delayMs.coerceIn(0, 120))
+        }
+    }
+
     fun readHostTapPcm16(outPcm: ShortArray, maxFrames: Int, outPosMs: LongArray): Int {
         if (nativeHandle == 0L) return 0
         return nativeReadHostTapPcm16(nativeHandle, outPcm, maxFrames, outPosMs)
@@ -588,6 +594,7 @@ class NativeAudioEngine(
     private external fun nativeSetPlaybackSpeed(handle: Long, speed: Float)
     private external fun nativeSetDriftRatio(handle: Long, ratio: Float)
     private external fun nativeSetHostTapEnabled(handle: Long, enabled: Boolean)
+    private external fun nativeSetHostSyncDelayMs(handle: Long, delayMs: Int)
     private external fun nativeReadHostTapPcm16(
         handle: Long,
         outPcm: ShortArray,

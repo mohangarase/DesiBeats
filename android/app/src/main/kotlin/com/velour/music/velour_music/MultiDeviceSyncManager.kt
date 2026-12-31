@@ -1101,6 +1101,7 @@ class MultiDeviceSyncManager(
         nativeAudioEngine.setHostSyncDelayMs(0)
         if (prevRole == Role.RECEIVER) {
             nativeAudioEngine.exitReceiverMode()
+            stopReceiverForegroundService()
         }
         jitterBuffer.resetAll()
 
@@ -1637,11 +1638,31 @@ class MultiDeviceSyncManager(
 
     private val receiverAudioPrimed = AtomicBoolean(false)
 
+    @Volatile
+    private var receiverTrackTitle: String = "Nearby Audio Sync"
+
+    @Volatile
+    private var receiverTrackArtist: String = "Listening to Host"
+
+    @Volatile
+    private var receiverTrackDurationMs: Long = 0L
+
+    @Volatile
+    private var receiverTrackPositionMs: Long = 0L
+
     private fun activateReceiverMediaPipeline() {
         stopPeerDiscoveryOnly() // Battery saving: stop scanning once connected to Host
         receiverAudioPrimed.set(false)
         // Enter receiver mode paused until initial TARGET_JITTER_PACKETS prefill arrives
         nativeAudioEngine.enterReceiverMode(false)
+        // Promote app to FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK so UDP & AAudio keep running with screen off
+        updateReceiverForegroundService(
+            title = receiverTrackTitle,
+            artist = receiverTrackArtist,
+            isPlaying = true,
+            durationMs = receiverTrackDurationMs,
+            positionMs = receiverTrackPositionMs
+        )
         startReceiverUdpAndFeederThreads()
     }
 
@@ -1684,6 +1705,16 @@ class MultiDeviceSyncManager(
             receiverAudioPrimed.set(false)
             nativeAudioEngine.setReceiverPlaying(false)
         }
+
+        val title = msg.optString("trackTitle").ifBlank { receiverTrackTitle }
+        val artist = msg.optString("trackArtist").ifBlank { receiverTrackArtist }
+        updateReceiverForegroundService(
+            title = title,
+            artist = artist,
+            isPlaying = playing,
+            durationMs = durMs,
+            positionMs = posMs
+        )
 
         emitEvent("receiver_sync_state", mapOf(
             "type" to type,
@@ -2058,6 +2089,45 @@ class MultiDeviceSyncManager(
                 }
             }
         }, "DesiBeats-HotspotProbe").start()
+    }
+
+    private fun updateReceiverForegroundService(
+        title: String = receiverTrackTitle,
+        artist: String = receiverTrackArtist,
+        isPlaying: Boolean = syncedPlaying.get(),
+        durationMs: Long = receiverTrackDurationMs,
+        positionMs: Long = receiverTrackPositionMs
+    ) {
+        val safeTitle = title.ifBlank { "Nearby Audio Sync" }
+        val safeArtist = artist.ifBlank { "Listening to Host" }
+        receiverTrackTitle = safeTitle
+        receiverTrackArtist = safeArtist
+        receiverTrackDurationMs = durationMs.coerceAtLeast(0L)
+        receiverTrackPositionMs = positionMs.coerceAtLeast(0L)
+        runCatching {
+            val intent = Intent(context, MusicForegroundService::class.java).apply {
+                action = MusicForegroundService.ACTION_UPDATE
+                putExtra(MusicForegroundService.EXTRA_TITLE, safeTitle)
+                putExtra(MusicForegroundService.EXTRA_ARTIST, safeArtist)
+                putExtra(MusicForegroundService.EXTRA_IS_PLAYING, isPlaying)
+                putExtra(MusicForegroundService.EXTRA_DURATION_MS, receiverTrackDurationMs)
+                putExtra(MusicForegroundService.EXTRA_POSITION_MS, receiverTrackPositionMs)
+            }
+            ContextCompat.startForegroundService(context, intent)
+        }
+    }
+
+    private fun stopReceiverForegroundService() {
+        receiverTrackTitle = "Nearby Audio Sync"
+        receiverTrackArtist = "Listening to Host"
+        receiverTrackDurationMs = 0L
+        receiverTrackPositionMs = 0L
+        runCatching {
+            val intent = Intent(context, MusicForegroundService::class.java).apply {
+                action = MusicForegroundService.ACTION_STOP
+            }
+            context.startService(intent)
+        }
     }
 
     @Suppress("DEPRECATION")

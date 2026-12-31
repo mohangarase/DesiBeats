@@ -6,9 +6,12 @@ import '../../core/theme/app_colors.dart';
 import '../../core/utils/qr_matrix.dart';
 import '../../domain/entities/audio_sync_models.dart';
 import '../../domain/entities/party_sync_models.dart';
+import '../../dsp/models/dsp_models.dart';
 import '../../state/audio_sync_provider.dart';
+import '../../state/dsp_provider.dart';
 import '../../state/library_provider.dart';
 import '../../state/player_provider.dart';
+import '../player/widgets/funny_visuals_view.dart';
 
 class NearbyPartyScreen extends StatefulWidget {
   const NearbyPartyScreen({super.key});
@@ -32,6 +35,35 @@ class _NearbyPartyScreenState extends State<NearbyPartyScreen> {
   bool _requireApproval = false;
   bool _showQrAndAdvanced = false;
   bool _isRefreshingDevices = false;
+  bool _showPartyFunnyVisuals = false;
+  FunnyVisualScene _partyFunnyScene = FunnyVisualScene.randomMix;
+  DspProvider? _attachedDsp;
+  final ValueNotifier<DspTelemetrySnapshot> _fallbackTelemetry =
+      ValueNotifier<DspTelemetrySnapshot>(const DspTelemetrySnapshot());
+
+  DspProvider? _tryReadDspProvider() {
+    try {
+      return Provider.of<DspProvider>(context, listen: false);
+    } on ProviderNotFoundException {
+      return null;
+    }
+  }
+
+  void _togglePartyFunnyVisuals(bool enabled) {
+    if (_showPartyFunnyVisuals == enabled) return;
+    if (enabled) {
+      final dsp = _tryReadDspProvider();
+      if (dsp != null && _attachedDsp != dsp) {
+        _attachedDsp?.detachTelemetryConsumer();
+        dsp.attachTelemetryConsumer();
+        _attachedDsp = dsp;
+      }
+    } else {
+      _attachedDsp?.detachTelemetryConsumer();
+      _attachedDsp = null;
+    }
+    setState(() => _showPartyFunnyVisuals = enabled);
+  }
 
   Future<void> _refreshNearbyDevices(AudioSyncProvider sync) async {
     if (_isRefreshingDevices) return;
@@ -50,6 +82,9 @@ class _NearbyPartyScreenState extends State<NearbyPartyScreen> {
 
   @override
   void dispose() {
+    _attachedDsp?.detachTelemetryConsumer();
+    _attachedDsp = null;
+    _fallbackTelemetry.dispose();
     _pinController.dispose();
     _qrInputController.dispose();
     super.dispose();
@@ -311,6 +346,48 @@ class _NearbyPartyScreenState extends State<NearbyPartyScreen> {
                       ],
                     ),
                   ),
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      FilterChip(
+                        key: const ValueKey('party_funny_visuals_toggle'),
+                        avatar: const Icon(
+                          Icons.sentiment_very_satisfied_rounded,
+                          size: 16,
+                          color: AppColors.accentBright,
+                        ),
+                        selected: _showPartyFunnyVisuals,
+                        onSelected: _togglePartyFunnyVisuals,
+                        label: Text(
+                          _showPartyFunnyVisuals
+                              ? 'Hide Funny Party Dancers'
+                              : 'Show Funny Party Dancers',
+                        ),
+                      ),
+                      if (_showPartyFunnyVisuals) ...[
+                        const SizedBox(height: 10),
+                        Center(
+                          child: FunnyVisualsView(
+                            key: const ValueKey('party_funny_visuals_stage'),
+                            telemetryListenable: (_attachedDsp ??
+                                        _tryReadDspProvider())
+                                    ?.telemetryNotifier ??
+                                _fallbackTelemetry,
+                            scene: _partyFunnyScene,
+                            onSceneChanged: (scene) =>
+                                setState(() => _partyFunnyScene = scene),
+                            isPlaying: sync.isReceiver
+                                ? sync.syncedSnapshot.isPlaying
+                                : context.read<PlayerProvider>().isPlaying,
+                            size: 256,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
                 if (sync.isHost && sync.hotspotShareInfo != null) ...[
                   Container(
                     width: double.infinity,

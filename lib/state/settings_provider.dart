@@ -48,4 +48,44 @@ class SettingsProvider extends ChangeNotifier {
     await _storage.saveSettings(_settings);
     notifyListeners();
   }
+
+  Future<void> setShowVisualizerInNowPlaying(bool value) async {
+    final targetMode = value ? 'visualizer' : 'album';
+    if (_settings.showVisualizerInNowPlaying == value &&
+        _settings.nowPlayingStageMode == targetMode) {
+      return;
+    }
+    _settings = _settings.copyWith(
+      showVisualizerInNowPlaying: value,
+      nowPlayingStageMode: targetMode,
+    );
+    await _storage.saveSettings(_settings);
+    notifyListeners();
+  }
+
+  Future<void> setNowPlayingVisualizerStyle(String styleName) async {
+    if (_settings.nowPlayingVisualizerStyle == styleName) return;
+    _settings = _settings.copyWith(nowPlayingVisualizerStyle: styleName);
+    await _storage.saveSettings(_settings);
+    notifyListeners();
+  }
+
+  Future<void> setNowPlayingStageMode(String mode) async {
+    final normalized =
+        mode == 'visualizer' || mode == 'funny' ? mode : 'album';
+    if (_settings.nowPlayingStageMode == normalized) return;
+    _settings = _settings.copyWith(
+      nowPlayingStageMode: normalized,
+      showVisualizerInNowPlaying: normalized == 'visualizer',
+    );
+    await _storage.saveSettings(_settings);
+    notifyListeners();
+  }
+
+  Future<void> setFunnyVisualScene(String sceneName) async {
+    if (_settings.funnyVisualScene == sceneName) return;
+    _settings = _settings.copyWith(funnyVisualScene: sceneName);
+    await _storage.saveSettings(_settings);
+    notifyListeners();
+  }
 }

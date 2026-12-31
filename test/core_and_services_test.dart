@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:velour_music/core/utils/duration_formatter.dart';
@@ -6,9 +8,11 @@ import 'package:velour_music/data/repositories/local_library_repository.dart';
 import 'package:velour_music/data/services/local_audio_service.dart';
 import 'package:velour_music/data/services/local_storage_service.dart';
 import 'package:velour_music/domain/entities/app_settings.dart';
+import 'package:velour_music/domain/entities/audio_sync_models.dart';
 import 'package:velour_music/domain/entities/song.dart';
 import 'package:velour_music/state/library_provider.dart';
 import 'package:velour_music/state/player_provider.dart';
+import 'package:velour_music/state/settings_provider.dart';
 
 Song _makeLocalSong({
   required String id,
@@ -303,5 +307,96 @@ void main() {
 
       sessionTwo.dispose();
     });
+
+    test('SettingsProvider persists NowPlaying visualizer mode and style', () async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final storage = LocalStorageService(prefs);
+      final settingsProvider = SettingsProvider(storage);
+
+      expect(settingsProvider.settings.showVisualizerInNowPlaying, isFalse);
+      expect(settingsProvider.settings.nowPlayingVisualizerStyle, 'circularHalo');
+
+      await settingsProvider.setShowVisualizerInNowPlaying(true);
+      await settingsProvider.setNowPlayingVisualizerStyle('rocketBlast');
+
+      final reloaded = storage.loadSettings();
+      expect(reloaded.showVisualizerInNowPlaying, isTrue);
+      expect(reloaded.nowPlayingVisualizerStyle, 'rocketBlast');
+    });
+
+    test(
+      'Background receiver keeps MusicForegroundService alive and ignores local notification controls while sync-locked',
+      () async {
+        TestWidgetsFlutterBinding.ensureInitialized();
+        debugDefaultTargetPlatformOverride = TargetPlatform.android;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+
+        const bgChannel = MethodChannel('com.velour.music/background_playback');
+        final recordedMethods = <String>[];
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(bgChannel, (call) async {
+          recordedMethods.add(call.method);
+          return null;
+        });
+        addTearDown(() {
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(bgChannel, null);
+        });
+
+        SharedPreferences.setMockInitialValues({});
+        final prefs = await SharedPreferences.getInstance();
+        final storage = LocalStorageService(prefs);
+        final player = PlayerProvider(storage: storage);
+        final song = _makeLocalSong(id: 'rx_1', title: 'Synced Song');
+        await player.playQueue([song], sourceLabel: 'Library');
+        expect(player.isPlaying, isTrue);
+
+        final fakeObserver = _FakeReceiverLockObserver(locked: true);
+        player.attachSyncObserver(fakeObserver);
+
+        recordedMethods.clear();
+        await player.stopLocalPlaybackForSyncReceiver();
+
+        expect(player.isPlaying, isFalse);
+        expect(
+          recordedMethods.contains('stopService'),
+          isFalse,
+          reason: 'Receiver mode must keep MusicForegroundService alive for screen-off streaming',
+        );
+
+        player.handleBackgroundCommand('play');
+        player.handleBackgroundCommand('seek_to:45000');
+        player.handleBackgroundCommand('forward_10');
+        player.handleBackgroundCommand('rewind_10');
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(player.isPlaying, isFalse);
+        expect(player.position, Duration.zero);
+
+        player.dispose();
+      },
+    );
   });
+}
+
+class _FakeReceiverLockObserver implements SyncPlaybackObserver {
+  _FakeReceiverLockObserver({required this.locked});
+
+  final bool locked;
+
+  @override
+  bool get isReceiverPlaybackLocked => locked;
+
+  @override
+  Song? consumeNextPartyQueueSong() => null;
+
+  @override
+  void onHostPlaybackEvent({
+    required SyncPlaybackCommandType type,
+    required Song? song,
+    required int positionMs,
+    required int durationMs,
+    required bool isPlaying,
+    required double playbackSpeed,
+  }) {}
 }

@@ -9,14 +9,33 @@ import '../../core/widgets/artwork_image.dart';
 import '../../core/widgets/track_options_sheet.dart';
 import '../../domain/entities/song.dart';
 import '../../dsp/models/dsp_models.dart';
+import '../../state/audio_sync_provider.dart';
 import '../../state/dsp_provider.dart';
 import '../../state/library_provider.dart';
 import '../../state/player_provider.dart';
+import '../../state/settings_provider.dart';
 import '../equalizer/dsp_studio_screen.dart';
 import '../sync/nearby_party_screen.dart';
 import 'queue_sheet.dart';
 import 'widgets/audio_visualizer_view.dart';
+import 'widgets/funny_visuals_view.dart';
 import 'widgets/sleep_timer_sheet.dart';
+
+enum _NowPlayingStageMode {
+  album('album'),
+  visualizer('visualizer'),
+  funny('funny');
+
+  const _NowPlayingStageMode(this.wire);
+  final String wire;
+
+  static _NowPlayingStageMode fromWire(String wire) {
+    return values.firstWhere(
+      (m) => m.wire == wire,
+      orElse: () => _NowPlayingStageMode.album,
+    );
+  }
+}
 
 class NowPlayingScreen extends StatefulWidget {
   const NowPlayingScreen({super.key});
@@ -47,11 +66,21 @@ class NowPlayingScreen extends StatefulWidget {
 
 class _NowPlayingScreenState extends State<NowPlayingScreen> {
   double? _dragSeconds;
-  bool _showVisualizer = false;
+  _NowPlayingStageMode _stageMode = _NowPlayingStageMode.album;
   AudioVisualizerStyle _visualizerStyle = AudioVisualizerStyle.circularHalo;
+  FunnyVisualScene _funnyScene = FunnyVisualScene.randomMix;
+  bool _settingsInitialized = false;
   DspProvider? _attachedDsp;
   final ValueNotifier<DspTelemetrySnapshot> _fallbackTelemetry =
       ValueNotifier<DspTelemetrySnapshot>(const DspTelemetrySnapshot());
+
+  SettingsProvider? _tryReadSettingsProvider() {
+    try {
+      return Provider.of<SettingsProvider>(context, listen: false);
+    } on ProviderNotFoundException {
+      return null;
+    }
+  }
 
   DspProvider? _tryReadDspProvider() {
     try {
@@ -61,20 +90,55 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
     }
   }
 
-  void _setVisualizerMode(bool enabled) {
-    if (_showVisualizer == enabled) return;
-    if (enabled) {
-      final dsp = _tryReadDspProvider();
-      if (dsp != null && _attachedDsp != dsp) {
-        _attachedDsp?.detachTelemetryConsumer();
-        dsp.attachTelemetryConsumer();
-        _attachedDsp = dsp;
+  AudioSyncProvider? _tryWatchSyncProvider() {
+    try {
+      return Provider.of<AudioSyncProvider>(context);
+    } on ProviderNotFoundException {
+      return null;
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_settingsInitialized) return;
+    _settingsInitialized = true;
+    final settings = _tryReadSettingsProvider()?.settings;
+    if (settings != null) {
+      _stageMode = _NowPlayingStageMode.fromWire(settings.nowPlayingStageMode);
+      _visualizerStyle = AudioVisualizerStyle.values.firstWhere(
+        (s) => s.name == settings.nowPlayingVisualizerStyle,
+        orElse: () => AudioVisualizerStyle.circularHalo,
+      );
+      _funnyScene = FunnyVisualScene.values.firstWhere(
+        (s) => s.name == settings.funnyVisualScene,
+        orElse: () => FunnyVisualScene.randomMix,
+      );
+      if (_stageMode != _NowPlayingStageMode.album) {
+        _attachDspTelemetry();
       }
+    }
+  }
+
+  void _attachDspTelemetry() {
+    final dsp = _tryReadDspProvider();
+    if (dsp != null && _attachedDsp != dsp) {
+      _attachedDsp?.detachTelemetryConsumer();
+      dsp.attachTelemetryConsumer();
+      _attachedDsp = dsp;
+    }
+  }
+
+  void _setStageMode(_NowPlayingStageMode mode) {
+    if (_stageMode == mode) return;
+    if (mode != _NowPlayingStageMode.album) {
+      _attachDspTelemetry();
     } else {
       _attachedDsp?.detachTelemetryConsumer();
       _attachedDsp = null;
     }
-    setState(() => _showVisualizer = enabled);
+    setState(() => _stageMode = mode);
+    _tryReadSettingsProvider()?.setNowPlayingStageMode(mode.wire);
   }
 
   @override
@@ -207,16 +271,28 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                           key: const ValueKey('now_playing_mode_album'),
                           icon: Icons.album_rounded,
                           label: 'Album Photo',
-                          selected: !_showVisualizer,
-                          onTap: () => _setVisualizerMode(false),
+                          selected: _stageMode == _NowPlayingStageMode.album,
+                          onTap: () =>
+                              _setStageMode(_NowPlayingStageMode.album),
                         ),
                         const SizedBox(width: 4),
                         _StageModeChip(
                           key: const ValueKey('now_playing_mode_visualizer'),
                           icon: Icons.graphic_eq_rounded,
                           label: 'Visualizer',
-                          selected: _showVisualizer,
-                          onTap: () => _setVisualizerMode(true),
+                          selected:
+                              _stageMode == _NowPlayingStageMode.visualizer,
+                          onTap: () =>
+                              _setStageMode(_NowPlayingStageMode.visualizer),
+                        ),
+                        const SizedBox(width: 4),
+                        _StageModeChip(
+                          key: const ValueKey('now_playing_mode_funny'),
+                          icon: Icons.sentiment_very_satisfied_rounded,
+                          label: 'Funny Visuals',
+                          selected: _stageMode == _NowPlayingStageMode.funny,
+                          onTap: () =>
+                              _setStageMode(_NowPlayingStageMode.funny),
                         ),
                       ],
                     ),
@@ -233,47 +309,67 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                     final dspProvider = _attachedDsp ?? _tryReadDspProvider();
                     final telemetryListenable =
                         dspProvider?.telemetryNotifier ?? _fallbackTelemetry;
+                    final syncProvider = _tryWatchSyncProvider();
+                    final effectivePlaying = player.isPlaying ||
+                        (syncProvider?.isReceiverPlaybackLocked == true &&
+                            syncProvider?.syncedSnapshot.isPlaying == true);
 
                     return AnimatedSwitcher(
                       duration: const Duration(milliseconds: 280),
                       switchInCurve: Curves.easeOutCubic,
                       switchOutCurve: Curves.easeInCubic,
-                      child: _showVisualizer
-                          ? AudioVisualizerView(
-                              key: const ValueKey('now_playing_visualizer_stage'),
-                              telemetryListenable: telemetryListenable,
-                              style: _visualizerStyle,
-                              onStyleChanged: (style) =>
-                                  setState(() => _visualizerStyle = style),
-                              isPlaying: player.isPlaying,
-                              size: artSize,
-                              artworkPath: liveSong.artworkPath,
-                            )
-                          : AnimatedScale(
-                              key: const ValueKey('now_playing_album_stage'),
-                              scale: player.isPlaying ? 1.0 : 0.93,
-                              duration: const Duration(milliseconds: 350),
-                              curve: Curves.easeOutCubic,
-                              child: Container(
-                                decoration: BoxDecoration(
-                                  borderRadius: BorderRadius.circular(18),
-                                  boxShadow: [
-                                    BoxShadow(
-                                      color: AppColors.midnightNavy.withValues(
-                                        alpha: 0.85,
-                                      ),
-                                      blurRadius: 34,
-                                      offset: const Offset(0, 18),
+                      child: switch (_stageMode) {
+                        _NowPlayingStageMode.funny => FunnyVisualsView(
+                            key: const ValueKey('now_playing_funny_stage'),
+                            telemetryListenable: telemetryListenable,
+                            scene: _funnyScene,
+                            onSceneChanged: (scene) {
+                              setState(() => _funnyScene = scene);
+                              _tryReadSettingsProvider()
+                                  ?.setFunnyVisualScene(scene.name);
+                            },
+                            isPlaying: effectivePlaying,
+                            size: artSize,
+                          ),
+                        _NowPlayingStageMode.visualizer => AudioVisualizerView(
+                            key: const ValueKey('now_playing_visualizer_stage'),
+                            telemetryListenable: telemetryListenable,
+                            style: _visualizerStyle,
+                            onStyleChanged: (style) {
+                              setState(() => _visualizerStyle = style);
+                              _tryReadSettingsProvider()
+                                  ?.setNowPlayingVisualizerStyle(style.name);
+                            },
+                            isPlaying: effectivePlaying,
+                            size: artSize,
+                            artworkPath: liveSong.artworkPath,
+                          ),
+                        _NowPlayingStageMode.album => AnimatedScale(
+                            key: const ValueKey('now_playing_album_stage'),
+                            scale: player.isPlaying ? 1.0 : 0.93,
+                            duration: const Duration(milliseconds: 350),
+                            curve: Curves.easeOutCubic,
+                            child: Container(
+                              decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(18),
+                                boxShadow: [
+                                  BoxShadow(
+                                    color: AppColors.midnightNavy.withValues(
+                                      alpha: 0.85,
                                     ),
-                                  ],
-                                ),
-                                child: ArtworkImage(
-                                  imageUrl: liveSong.artworkPath,
-                                  size: artSize,
-                                  borderRadius: 18,
-                                ),
+                                    blurRadius: 34,
+                                    offset: const Offset(0, 18),
+                                  ),
+                                ],
+                              ),
+                              child: ArtworkImage(
+                                imageUrl: liveSong.artworkPath,
+                                size: artSize,
+                                borderRadius: 18,
                               ),
                             ),
+                          ),
+                      },
                     );
                   },
                 ),

@@ -13,6 +13,7 @@ import 'package:velour_music/dsp/models/dsp_presets.dart';
 import 'package:velour_music/features/equalizer/dsp_studio_screen.dart';
 import 'package:velour_music/features/player/mini_player.dart';
 import 'package:velour_music/features/player/widgets/audio_visualizer_view.dart';
+import 'package:velour_music/features/player/widgets/funny_visuals_view.dart';
 import 'package:velour_music/state/dsp_provider.dart';
 import 'package:velour_music/state/player_provider.dart';
 
@@ -408,6 +409,229 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 320));
     expect(find.byKey(const ValueKey('now_playing_album_stage')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'NowPlayingScreen remembers Album Photo vs Visualizer stage and selected style across reopen',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final storage = LocalStorageService(prefs);
+    final mockAudioService = LocalAudioService(
+      hasPermissionOverride: () async => true,
+      requestPermissionOverride: () async => true,
+      scanOverride: (userId, _) async => [
+        Song(
+          id: 'persist_song_1',
+          userId: userId,
+          contentUri: 'content://media/external/audio/media/101',
+          filePath: '/storage/emulated/0/Music/Persist Test.mp3',
+          title: 'Persist Test',
+          artist: 'DesiBeats Studio',
+          album: 'DSP Suite',
+          folderPath: '/storage/emulated/0/Music',
+          folderName: 'Music',
+          durationSeconds: 180,
+          addedAt: DateTime(2026),
+        ),
+      ],
+    );
+
+    await tester.pumpWidget(
+      NocturneMusicApp(
+        localStorage: storage,
+        localAudioServiceOverride: mockAudioService,
+        skipSplashDelay: true,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Start playing and open NowPlayingScreen
+    await tester.tap(find.text('Persist Test').first);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.tap(find.byType(MiniPlayer));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+
+    // Switch to Visualizer & pick rocketBlast style
+    await tester.tap(find.byKey(const ValueKey('now_playing_mode_visualizer')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 320));
+    final rocketStyleFinder = find.byKey(
+      ValueKey('viz_style_${AudioVisualizerStyle.rocketBlast.name}'),
+    );
+    await tester.ensureVisible(rocketStyleFinder);
+    await tester.pump();
+    await tester.tap(rocketStyleFinder);
+    await tester.pump(const Duration(milliseconds: 100));
+
+    // Close NowPlayingScreen
+    final navContext = tester.element(
+      find.byKey(const ValueKey('now_playing_visualizer_stage')),
+    );
+    Navigator.of(navContext).pop();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 320));
+
+    // Reopen NowPlayingScreen -> should still be in Visualizer with rocketBlast
+    await tester.tap(find.byType(MiniPlayer));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+
+    expect(
+      find.byKey(const ValueKey('now_playing_visualizer_stage')),
+      findsOneWidget,
+    );
+    expect(find.byKey(const ValueKey('now_playing_album_stage')), findsNothing);
+    final vizWidget = tester.widget<AudioVisualizerView>(
+      find.byKey(const ValueKey('now_playing_visualizer_stage')),
+    );
+    expect(vizWidget.style, AudioVisualizerStyle.rocketBlast);
+    expect(storage.loadSettings().showVisualizerInNowPlaying, isTrue);
+    expect(storage.loadSettings().nowPlayingVisualizerStyle, 'rocketBlast');
+
+    // Switch back to Album Photo, close and reopen -> Album Photo stays selected
+    await tester.tap(find.byKey(const ValueKey('now_playing_mode_album')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 320));
+    Navigator.of(
+      tester.element(find.byKey(const ValueKey('now_playing_album_stage'))),
+    ).pop();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 320));
+
+    await tester.tap(find.byType(MiniPlayer));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(find.byKey(const ValueKey('now_playing_album_stage')), findsOneWidget);
+    expect(storage.loadSettings().showVisualizerInNowPlaying, isFalse);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'NowPlayingScreen Funny Visuals renders all cartoon scenes, triggers bass drop gags, and persists across reopen',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final storage = LocalStorageService(prefs);
+    final mockAudioService = LocalAudioService(
+      hasPermissionOverride: () async => true,
+      requestPermissionOverride: () async => true,
+      scanOverride: (userId, _) async => [
+        Song(
+          id: 'funny_song_1',
+          userId: userId,
+          contentUri: 'content://media/external/audio/media/202',
+          filePath: '/storage/emulated/0/Music/Bhangra Drop.mp3',
+          title: 'Bhangra Drop',
+          artist: 'DesiBeats Party',
+          album: 'Dhol Mix',
+          folderPath: '/storage/emulated/0/Music',
+          folderName: 'Music',
+          durationSeconds: 210,
+          addedAt: DateTime(2026),
+        ),
+      ],
+    );
+
+    await tester.pumpWidget(
+      NocturneMusicApp(
+        localStorage: storage,
+        localAudioServiceOverride: mockAudioService,
+        skipSplashDelay: true,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Bhangra Drop').first);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.tap(find.byType(MiniPlayer));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+
+    // Switch to Funny Visuals mode
+    await tester.tap(find.byKey(const ValueKey('now_playing_mode_funny')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 320));
+    expect(find.byKey(const ValueKey('now_playing_funny_stage')), findsOneWidget);
+
+    // Feed real-time bass-drop FFT spike
+    final stageEl = tester.element(
+      find.byKey(const ValueKey('now_playing_funny_stage')),
+    );
+    final dsp = Provider.of<DspProvider>(stageEl, listen: false);
+    dsp.telemetryNotifier.value = DspTelemetrySnapshot(
+      outputPeakL: 0.2,
+      outputPeakR: 0.2,
+      outputSpectrum: List<double>.filled(64, -55.0),
+    );
+    await tester.pump(const Duration(milliseconds: 40));
+    dsp.telemetryNotifier.value = DspTelemetrySnapshot(
+      outputPeakL: 0.96,
+      outputPeakR: 0.94,
+      truePeakDb: -0.4,
+      outputSpectrum: List<double>.generate(
+        64,
+        (i) => i < 12 ? -2.0 : (i > 36 ? -12.0 : -18.0),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 80));
+
+    // Trigger manual Drop Gag & iterate through all 6 FunnyVisualScene pills
+    await tester.tap(find.byKey(const ValueKey('funny_surprise_btn')));
+    await tester.pump(const Duration(milliseconds: 50));
+
+    for (final scene in FunnyVisualScene.values) {
+      final sceneFinder = find.byKey(ValueKey('funny_scene_${scene.name}'));
+      await tester.ensureVisible(sceneFinder);
+      await tester.pump();
+      await tester.tap(sceneFinder);
+      await tester.pump(const Duration(milliseconds: 60));
+    }
+
+    // Lock in dholakNagin, close NowPlayingScreen, and reopen -> must persist!
+    final dholakFinder = find.byKey(
+      ValueKey('funny_scene_${FunnyVisualScene.dholakNagin.name}'),
+    );
+    await tester.ensureVisible(dholakFinder);
+    await tester.pump();
+    await tester.tap(dholakFinder);
+    await tester.pump(const Duration(milliseconds: 60));
+
+    Navigator.of(
+      tester.element(find.byKey(const ValueKey('now_playing_funny_stage'))),
+    ).pop();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 320));
+
+    await tester.tap(find.byType(MiniPlayer));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+
+    expect(find.byKey(const ValueKey('now_playing_funny_stage')), findsOneWidget);
+    final funnyWidget = tester.widget<FunnyVisualsView>(
+      find.byKey(const ValueKey('now_playing_funny_stage')),
+    );
+    expect(funnyWidget.scene, FunnyVisualScene.dholakNagin);
+    expect(storage.loadSettings().nowPlayingStageMode, 'funny');
+    expect(storage.loadSettings().funnyVisualScene, 'dholakNagin');
     expect(tester.takeException(), isNull);
   });
 }

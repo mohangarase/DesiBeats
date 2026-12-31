@@ -153,7 +153,9 @@ class PlayerProvider extends ChangeNotifier {
         await player.stop();
       } catch (_) {}
     }
-    await _backgroundBridge?.stop();
+    if (!isSyncPlaybackLocked) {
+      await _backgroundBridge?.stop();
+    }
     notifyListeners();
   }
   Duration get duration {
@@ -344,16 +346,33 @@ class PlayerProvider extends ChangeNotifier {
   void _initBackgroundBridge() {
     _backgroundBridge = BackgroundPlaybackBridge(
       onPlay: () {
+        if (isSyncPlaybackLocked) return;
         if (!_isPlaying) togglePlayPause();
       },
       onPause: () {
+        if (isSyncPlaybackLocked) return;
         if (_isPlaying) togglePlayPause();
       },
-      onNext: () => next(),
-      onPrevious: () => previous(),
-      onSeekTo: (pos) => seekTo(pos),
-      onForward10: () => seekRelative(const Duration(seconds: 10)),
-      onRewind10: () => seekRelative(const Duration(seconds: -10)),
+      onNext: () {
+        if (isSyncPlaybackLocked) return;
+        next();
+      },
+      onPrevious: () {
+        if (isSyncPlaybackLocked) return;
+        previous();
+      },
+      onSeekTo: (pos) {
+        if (isSyncPlaybackLocked) return;
+        seekTo(pos);
+      },
+      onForward10: () {
+        if (isSyncPlaybackLocked) return;
+        seekRelative(const Duration(seconds: 10));
+      },
+      onRewind10: () {
+        if (isSyncPlaybackLocked) return;
+        seekRelative(const Duration(seconds: -10));
+      },
       onOpenNowPlaying: () {
         if (hasTrack) {
           openNowPlayingSignal.value += 1;
@@ -1280,7 +1299,9 @@ class PlayerProvider extends ChangeNotifier {
     _isPlaying = false;
     _isBuffering = false;
     _position = duration;
-    await _backgroundBridge?.stop();
+    if (!isSyncPlaybackLocked) {
+      await _backgroundBridge?.stop();
+    }
     notifyListeners();
   }
 

@@ -73,6 +73,7 @@ void main() {
     final prefs = await SharedPreferences.getInstance();
     final storage = LocalStorageService(prefs);
     final dsp = DspProvider(storage: storage);
+    addTearDown(dsp.dispose);
 
     final desiDj = kBuiltInDspPresets.firstWhere((p) => p.id == 'desi_dj');
     dsp.applyPreset(desiDj);
@@ -205,6 +206,7 @@ void main() {
     final prefs = await SharedPreferences.getInstance();
     final storage = LocalStorageService(prefs);
     final dsp = DspProvider(storage: storage);
+    addTearDown(dsp.dispose);
 
     final ultra = kBuiltInDspPresets.firstWhere((p) => p.id == 'ultra_deep_bass');
     dsp.applyPreset(ultra);
@@ -279,6 +281,7 @@ void main() {
     final prefs = await SharedPreferences.getInstance();
     final storage = LocalStorageService(prefs);
     final dsp = DspProvider(storage: storage);
+    addTearDown(dsp.dispose);
 
     await tester.pumpWidget(
       MultiProvider(

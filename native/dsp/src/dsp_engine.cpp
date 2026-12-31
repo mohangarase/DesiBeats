@@ -336,63 +336,69 @@ void DspEngine::computeFrequencyResponse(
     }
   }
 
+  // Pre-compute active biquad coefficients once outside the frequency sweep
+  static constexpr int kMaxSurveyFilters = DESIBEATS_GRAPHIC_BANDS + DESIBEATS_PARAMETRIC_NODES + 8;
+  BiquadCoeffs activeCoeffs[kMaxSurveyFilters]{};
+  int activeCoeffCount = 0;
+
+  if (latest.graphicEqEnabled != 0) {
+    for (int b = 0; b < DESIBEATS_GRAPHIC_BANDS; ++b) {
+      if (!activeGraphic[b]) continue;
+      const auto fType = static_cast<DspFilterType>(
+          std::clamp(latest.graphicBandFilterTypes[b], 0, 4));
+      const double gain = std::clamp(
+          static_cast<double>(latest.graphicBandGainsDb[b]), -24.0, 24.0);
+      if (fType == DSP_FILTER_PEAK && std::abs(gain) < 0.01) continue;
+      const double q =
+          (fType == DSP_FILTER_LOW_SHELF || fType == DSP_FILTER_HIGH_SHELF)
+              ? 0.707
+              : graphicQ;
+      activeCoeffs[activeCoeffCount++] = BiquadFilter::design(
+          fType, sampleRate_, kIso31Frequencies[b], q, gain);
+    }
+  }
+
+  if (latest.parametricEqEnabled != 0) {
+    for (int n = 0; n < DESIBEATS_PARAMETRIC_NODES; ++n) {
+      const auto& node = latest.parametricNodes[n];
+      if (node.enabled == 0) continue;
+      const auto fType =
+          static_cast<DspFilterType>(std::clamp(node.filterType, 0, 6));
+      activeCoeffs[activeCoeffCount++] = BiquadFilter::design(
+          fType,
+          sampleRate_,
+          std::clamp(static_cast<double>(node.frequencyHz), 15.0, sampleRate_ * 0.47),
+          std::clamp(static_cast<double>(node.qFactor), 0.1, 20.0),
+          std::clamp(static_cast<double>(node.gainDb), -24.0, 24.0));
+    }
+  }
+
+  if (latest.headphoneCalibrationEnabled != 0) {
+    for (int n = 0; n < 8; ++n) {
+      const auto& node = latest.calibrationNodes[n];
+      if (node.enabled == 0) continue;
+      const auto fType =
+          static_cast<DspFilterType>(std::clamp(node.filterType, 0, 6));
+      activeCoeffs[activeCoeffCount++] = BiquadFilter::design(
+          fType,
+          sampleRate_,
+          std::clamp(static_cast<double>(node.frequencyHz), 15.0, sampleRate_ * 0.47),
+          std::clamp(static_cast<double>(node.qFactor), 0.1, 20.0),
+          std::clamp(static_cast<double>(node.gainDb), -24.0, 24.0));
+    }
+  }
+
+  const float stageDb =
+      latest.gainStagingEnabled != 0 ? (latest.inputGainDb + latest.preampDb) : 0.0f;
+  const float stageLin = dbToLinear(stageDb);
+
   for (int32_t i = 0; i < numPoints; ++i) {
     const double f = std::clamp(
         static_cast<double>(frequenciesHz[i]), 10.0, sampleRate_ * 0.48);
-    const float stageDb =
-        latest.gainStagingEnabled != 0 ? (latest.inputGainDb + latest.preampDb) : 0.0f;
-    float mag = dbToLinear(stageDb);
-
-    if (latest.graphicEqEnabled != 0) {
-      for (int b = 0; b < DESIBEATS_GRAPHIC_BANDS; ++b) {
-        if (!activeGraphic[b]) continue;
-        const auto fType = static_cast<DspFilterType>(
-            std::clamp(latest.graphicBandFilterTypes[b], 0, 4));
-        const double gain = std::clamp(
-            static_cast<double>(latest.graphicBandGainsDb[b]), -24.0, 24.0);
-        if (fType == DSP_FILTER_PEAK && std::abs(gain) < 0.01) continue;
-        const double q =
-            (fType == DSP_FILTER_LOW_SHELF || fType == DSP_FILTER_HIGH_SHELF)
-                ? 0.707
-                : graphicQ;
-        const auto c = BiquadFilter::design(
-            fType, sampleRate_, kIso31Frequencies[b], q, gain);
-        mag *= BiquadFilter::magnitudeResponse(c, sampleRate_, f);
-      }
+    float mag = stageLin;
+    for (int k = 0; k < activeCoeffCount; ++k) {
+      mag *= BiquadFilter::magnitudeResponse(activeCoeffs[k], sampleRate_, f);
     }
-
-    if (latest.parametricEqEnabled != 0) {
-      for (int n = 0; n < DESIBEATS_PARAMETRIC_NODES; ++n) {
-        const auto& node = latest.parametricNodes[n];
-        if (node.enabled == 0) continue;
-        const auto fType =
-            static_cast<DspFilterType>(std::clamp(node.filterType, 0, 6));
-        const auto c = BiquadFilter::design(
-            fType,
-            sampleRate_,
-            std::clamp(static_cast<double>(node.frequencyHz), 15.0, sampleRate_ * 0.47),
-            std::clamp(static_cast<double>(node.qFactor), 0.1, 20.0),
-            std::clamp(static_cast<double>(node.gainDb), -24.0, 24.0));
-        mag *= BiquadFilter::magnitudeResponse(c, sampleRate_, f);
-      }
-    }
-
-    if (latest.headphoneCalibrationEnabled != 0) {
-      for (int n = 0; n < 8; ++n) {
-        const auto& node = latest.calibrationNodes[n];
-        if (node.enabled == 0) continue;
-        const auto fType =
-            static_cast<DspFilterType>(std::clamp(node.filterType, 0, 6));
-        const auto c = BiquadFilter::design(
-            fType,
-            sampleRate_,
-            std::clamp(static_cast<double>(node.frequencyHz), 15.0, sampleRate_ * 0.47),
-            std::clamp(static_cast<double>(node.qFactor), 0.1, 20.0),
-            std::clamp(static_cast<double>(node.gainDb), -24.0, 24.0));
-        mag *= BiquadFilter::magnitudeResponse(c, sampleRate_, f);
-      }
-    }
-
     outMagnitudeDb[i] = linearToDb(mag);
   }
 }

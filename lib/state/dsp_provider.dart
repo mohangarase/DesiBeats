@@ -39,6 +39,10 @@ class DspProvider extends ChangeNotifier {
   StreamSubscription<NativePlayerEvent>? _nativeEventSub;
   StreamSubscription<GlobalEqualizerState>? _globalEqSub;
   Timer? _telemetryTimer;
+  bool _persistInFlight = false;
+  bool _persistDirty = false;
+  bool _globalEqInFlight = false;
+  bool _globalEqDirty = false;
   int _telemetryListeners = 0;
   bool _disposed = false;
 
@@ -124,7 +128,7 @@ class DspProvider extends ChangeNotifier {
       final handle = await native.getDspEngineHandle();
       if (handle != null && _ffi != null) {
         _ffi!.attachExternalHandle(handle);
-        _pushConfigToNative();
+        _pushConfigToNative(immediateGlobalEq: true);
       }
       final route = await native.getAudioRouteInfo();
       _connectedRoute = route.routeType;
@@ -162,7 +166,7 @@ class DspProvider extends ChangeNotifier {
       });
     } else if (_ffi != null && !_ffi!.isAttached) {
       _ffi!.createStandalone();
-      _pushConfigToNative();
+      _pushConfigToNative(immediateGlobalEq: true);
     }
     refreshDiagnostics();
     if (!_disposed) notifyListeners();
@@ -254,7 +258,7 @@ class DspProvider extends ChangeNotifier {
     }
   }
 
-  void _pushConfigToNative() {
+  void _pushConfigToNative({bool immediateGlobalEq = false}) {
     final effective = _compareOriginalDry
         ? _config.copyWith(globalBypass: true)
         : _config;
@@ -263,8 +267,33 @@ class DspProvider extends ChangeNotifier {
       _frequencyResponseDb = _ffi!.computeFrequencyResponse();
     }
     if (_globalEqState.enabled || _savedGlobalEqEnabled) {
-      _syncGlobalEqualizerParameters();
+      if (immediateGlobalEq) {
+        unawaited(_syncGlobalEqualizerParameters());
+      } else {
+        _scheduleGlobalEqSync();
+      }
     }
+  }
+
+  void _scheduleGlobalEqSync() {
+    if (_globalEqInFlight) {
+      _globalEqDirty = true;
+      return;
+    }
+    _globalEqInFlight = true;
+    Future.microtask(() async {
+      try {
+        do {
+          _globalEqDirty = false;
+          if (_disposed) break;
+          if (_globalEqState.enabled || _savedGlobalEqEnabled) {
+            await _syncGlobalEqualizerParameters();
+          }
+        } while (_globalEqDirty && !_disposed);
+      } finally {
+        _globalEqInFlight = false;
+      }
+    });
   }
 
   Future<void> _initGlobalEqualizer() async {
@@ -375,18 +404,46 @@ class DspProvider extends ChangeNotifier {
         );
     _pushConfigToNative();
     notifyListeners();
-    unawaited(_persistState());
+    _schedulePersistState();
+  }
+
+  void _schedulePersistState() {
+    if (_persistInFlight) {
+      _persistDirty = true;
+      return;
+    }
+    _persistInFlight = true;
+    Future.microtask(() async {
+      try {
+        do {
+          _persistDirty = false;
+          if (_disposed) break;
+          await _persistState();
+        } while (_persistDirty && !_disposed);
+      } finally {
+        _persistInFlight = false;
+      }
+    });
   }
 
   void toggleCompareDry() {
     _compareOriginalDry = !_compareOriginalDry;
-    _pushConfigToNative();
+    _pushConfigToNative(immediateGlobalEq: true);
     notifyListeners();
   }
 
   void setGlobalBypass(bool bypass) {
     _compareOriginalDry = false;
-    updateConfig(_config.copyWith(globalBypass: bypass), markCustomPreset: false);
+    _config = _config.copyWith(globalBypass: bypass);
+    _deviceProfiles[_selectedProfileRoute] = profileForRoute(_selectedProfileRoute)
+        .copyWith(
+          presetId: _activePresetId,
+          config: _config,
+          calibrationProfileId: _activeCalibrationId,
+        );
+    _pushConfigToNative(immediateGlobalEq: true);
+    notifyListeners();
+    _schedulePersistState();
   }
 
   void resetAll() {
@@ -445,7 +502,7 @@ class DspProvider extends ChangeNotifier {
           presetId: preset.id,
           config: _config,
         );
-    _pushConfigToNative();
+    _pushConfigToNative(immediateGlobalEq: true);
     notifyListeners();
     unawaited(_persistState());
   }
@@ -570,7 +627,7 @@ class DspProvider extends ChangeNotifier {
     _config = prof.config;
     _activePresetId = prof.presetId;
     _activeCalibrationId = prof.calibrationProfileId;
-    _pushConfigToNative();
+    _pushConfigToNative(immediateGlobalEq: true);
     notifyListeners();
     if (persist) {
       unawaited(_persistState());
@@ -616,6 +673,7 @@ class DspProvider extends ChangeNotifier {
 
   @override
   void dispose() {
+    if (_disposed) return;
     _disposed = true;
     _telemetryTimer?.cancel();
     _nativeEventSub?.cancel();

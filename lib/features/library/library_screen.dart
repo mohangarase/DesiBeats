@@ -101,7 +101,13 @@ class _LibraryScreenState extends State<LibraryScreen> {
   Widget build(BuildContext context) {
     final auth = context.watch<AuthProvider>();
     final library = context.watch<LibraryProvider>();
-    final player = context.watch<PlayerProvider>();
+    final activeSongId = context.select<PlayerProvider, String?>(
+      (p) => p.currentSong?.id,
+    );
+    final isPlayerPlaying = context.select<PlayerProvider, bool>(
+      (p) => p.isPlaying,
+    );
+    final player = context.read<PlayerProvider>();
 
     final folders = List<MusicFolder>.from(library.folders);
     final playlists = List<Playlist>.from(library.playlists);
@@ -479,8 +485,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
                     ...songs.map(
                       (song) => SongTile(
                         song: song,
-                        isActive: player.currentSong?.id == song.id,
-                        isPlaying: player.isPlaying,
+                        isActive: activeSongId == song.id,
+                        isPlaying: isPlayerPlaying,
                         onTap: () => player.playSong(
                           song,
                           queue: songs,

@@ -76,6 +76,24 @@ class _FrequencyResponsePainter extends CustomPainter {
     return height * (1.0 - norm);
   }
 
+  static const List<double> _gridFreqs = [
+    31.5, 63.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0,
+  ];
+  static const List<String> _freqLabels = [
+    '31', '63', '125', '250', '500', '1k', '2k', '4k', '8k', '16k',
+  ];
+  static final List<TextPainter> _freqLabelPainters = _freqLabels
+      .map(
+        (label) => TextPainter(
+          text: TextSpan(
+            text: label,
+            style: const TextStyle(color: AppColors.textMuted, fontSize: 9.5),
+          ),
+          textDirection: TextDirection.ltr,
+        )..layout(),
+      )
+      .toList(growable: false);
+
   @override
   void paint(Canvas canvas, Size size) {
     final gridPaint = Paint()
@@ -86,19 +104,10 @@ class _FrequencyResponsePainter extends CustomPainter {
       ..color = AppColors.steelAccent.withValues(alpha: 0.7)
       ..strokeWidth = 1.1;
 
-    const freqs = [31.5, 63.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0];
-    const freqLabels = ['31', '63', '125', '250', '500', '1k', '2k', '4k', '8k', '16k'];
-
-    for (int i = 0; i < freqs.length; i++) {
-      final x = _freqToX(freqs[i], size.width);
+    for (int i = 0; i < _gridFreqs.length; i++) {
+      final x = _freqToX(_gridFreqs[i], size.width);
       canvas.drawLine(Offset(x, 0), Offset(x, size.height), gridPaint);
-      final tp = TextPainter(
-        text: TextSpan(
-          text: freqLabels[i],
-          style: const TextStyle(color: AppColors.textMuted, fontSize: 9.5),
-        ),
-        textDirection: TextDirection.ltr,
-      )..layout();
+      final tp = _freqLabelPainters[i];
       tp.paint(canvas, Offset((x - tp.width / 2).clamp(2.0, size.width - tp.width - 2), size.height - 14));
     }
 

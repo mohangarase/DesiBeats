@@ -316,6 +316,23 @@ class DeviceProfilesAndCalibrationPanel extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
       children: [
         DspSectionCard(
+          title: 'Earbud & Speaker Anti-Clip Safety',
+          subtitle: 'Prevents Bluetooth AAC/SBC crackling when bass & vocals play loud',
+          enabled: cfg.limiterEnabled,
+          onToggle: (v) => dsp.updateConfig(cfg.copyWith(limiterEnabled: v)),
+          child: DspSliderTile(
+            key: const ValueKey('earbud_safety_ceiling_slider'),
+            label: 'Earbud Safe Output Ceiling',
+            valueText: '${cfg.limiterCeilingDb.toStringAsFixed(1)} dBTP',
+            value: cfg.limiterCeilingDb.clamp(-3.0, -0.3),
+            min: -3.0,
+            max: -0.3,
+            divisions: 27,
+            onChanged: (v) =>
+                dsp.updateConfig(cfg.copyWith(limiterCeilingDb: v)),
+          ),
+        ),
+        DspSectionCard(
           title: 'Active Output Hardware',
           subtitle: '${dsp.connectedDeviceName} (${dsp.connectedRoute.label})',
           trailing: IconButton(

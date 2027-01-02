@@ -149,7 +149,7 @@ void main() {
     dsp.dispose();
   });
 
-  testWidgets('DspStudioScreen switches cleanly across all 13 panels', (tester) async {
+  testWidgets('DspStudioScreen switches cleanly across all 5 streamlined panels', (tester) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(() {
@@ -175,9 +175,9 @@ void main() {
     await tester.pump();
 
     expect(find.text('DesiBeats DSP'), findsOneWidget);
-    expect(find.text('System-Wide Global Equalizer'), findsOneWidget);
+    expect(find.text('Vocal & Instrument Clarity'), findsOneWidget);
 
-    for (int i = 0; i < 13; i++) {
+    for (int i = 0; i < 5; i++) {
       final tab = find.byKey(ValueKey('dsp_panel_tab_$i'));
       await tester.dragUntilVisible(
         tab,
@@ -196,83 +196,7 @@ void main() {
   });
 
   testWidgets(
-      'MainEqualizerPanel Gain Staging supports ON/OFF toggle, Default, and Reset',
-      (tester) async {
-    tester.view.physicalSize = const Size(390, 844);
-    tester.view.devicePixelRatio = 1.0;
-    addTearDown(() {
-      tester.view.resetPhysicalSize();
-      tester.view.resetDevicePixelRatio();
-    });
-
-    SharedPreferences.setMockInitialValues({});
-    final prefs = await SharedPreferences.getInstance();
-    final storage = LocalStorageService(prefs);
-    final dsp = DspProvider(storage: storage);
-    addTearDown(dsp.dispose);
-
-    final ultra = kBuiltInDspPresets.firstWhere((p) => p.id == 'ultra_deep_bass');
-    dsp.applyPreset(ultra);
-    final decoded = DspConfiguration.fromMap(
-      dsp.config.copyWith(gainStagingEnabled: false).toMap(),
-    );
-    expect(decoded.gainStagingEnabled, isFalse);
-
-    await tester.pumpWidget(
-      MultiProvider(
-        providers: [
-          ChangeNotifierProvider.value(value: dsp),
-          ChangeNotifierProvider(create: (_) => PlayerProvider()),
-        ],
-        child: const MaterialApp(
-          home: DspStudioScreen(),
-        ),
-      ),
-    );
-    await tester.pump();
-
-    // Tap Reset -> inputGainDb and preampDb become 0.0
-    final resetBtn = find.byKey(const ValueKey('gain_staging_reset_btn'));
-    final panelList = find.ancestor(
-      of: find.text('System-Wide Global Equalizer'),
-      matching: find.byType(ListView),
-    );
-    await tester.dragUntilVisible(resetBtn, panelList, const Offset(0, -180));
-    await tester.ensureVisible(resetBtn);
-    await tester.pump();
-    await tester.tap(resetBtn);
-    await tester.pump();
-    expect(dsp.config.inputGainDb, 0.0);
-    expect(dsp.config.preampDb, 0.0);
-    expect(dsp.config.gainStagingEnabled, isTrue);
-
-    // Tap Default -> restores Ultra Deep Bass gain staging values
-    final defaultBtn = find.byKey(const ValueKey('gain_staging_default_btn'));
-    await tester.tap(defaultBtn);
-    await tester.pump();
-    expect(dsp.config.inputGainDb, ultra.config.inputGainDb);
-    expect(dsp.config.preampDb, ultra.config.preampDb);
-
-    // Toggle Gain Staging Switch OFF via header switch in Active Preset & Gain Staging
-    final card = find.ancestor(
-      of: resetBtn,
-      matching: find.byType(Material),
-    );
-    final gainSwitch = find.descendant(
-      of: card.first,
-      matching: find.byType(Switch),
-    );
-    await tester.ensureVisible(gainSwitch);
-    await tester.pump();
-    await tester.tap(gainSwitch);
-    await tester.pump();
-    expect(dsp.config.gainStagingEnabled, isFalse);
-    expect(find.text('Bypassed'), findsNWidgets(2));
-    expect(tester.takeException(), isNull);
-  });
-
-  testWidgets(
-      'DspStudioScreen Easy Mode provides 1-tap Deep & Punchy tune with anti-clipping headroom',
+      'MainEqualizerPanel Vocal & Instrument Clarity card boosts clear vocals and instruments safely',
       (tester) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1.0;
@@ -300,21 +224,34 @@ void main() {
     );
     await tester.pump();
 
-    await tester.tap(find.byKey(const ValueKey('dsp_easy_mode_chip')));
+    final clearBoostBtn = find.byKey(const ValueKey('clarity_studio_preset_btn'));
+    final mainList = find.byKey(const ValueKey('main_sound_studio_list'));
+    await tester.dragUntilVisible(clearBoostBtn, mainList, const Offset(0, -180));
+    await tester.ensureVisible(clearBoostBtn);
     await tester.pump();
-    expect(find.byKey(const ValueKey('dsp_easy_view_list')), findsOneWidget);
-    expect(find.text('Easy Tune (Clean & Punchy)'), findsOneWidget);
-
-    await tester.tap(find.byKey(const ValueKey('easy_mood_deep_punch')));
+    await tester.tap(clearBoostBtn);
     await tester.pump();
 
-    expect(dsp.config.bassEnabled, isTrue);
-    expect(dsp.config.subBassDb, greaterThanOrEqualTo(4.0));
-    expect(dsp.config.punchBassIntensity, greaterThanOrEqualTo(0.45));
-    expect(dsp.config.preampDb, lessThanOrEqualTo(-3.0));
+    expect(dsp.config.vocalEnabled, isTrue);
+    expect(dsp.config.vocalEnhanceAmount, closeTo(0.55, 0.01));
+    expect(dsp.config.vocalClarityAmount, closeTo(0.65, 0.01));
+    expect(dsp.config.trebleEnabled, isTrue);
+    expect(dsp.config.trebleEnhanceDb, closeTo(2.5, 0.05));
+    expect(dsp.config.multibandEnabled, isFalse);
+    expect(dsp.config.loudnessEnabled, isFalse);
     expect(dsp.config.limiterEnabled, isTrue);
-    expect(dsp.config.limiterCeilingDb, lessThanOrEqualTo(-0.5));
-    expect(find.text('Anti-Clip ON'), findsOneWidget);
+    expect(dsp.config.limiterCeilingDb, lessThanOrEqualTo(-1.0));
+
+    // Verify 6-Band Music Equalizer is shown and active
+    final eqHeading = find.text('6-Band Music Equalizer');
+    await tester.dragUntilVisible(eqHeading, mainList, const Offset(0, -180));
+    expect(eqHeading, findsOneWidget);
+    expect(kGraphic6BandIndices, const [5, 9, 14, 19, 23, 28]);
+    expect(DspGraphicMode.band6.nativeCode, 3);
+    final expanded6 = expandGraphic6To31(const [4.0, 1.0, 0.0, 2.0, 3.0, 2.5]);
+    expect(expanded6[kGraphic6BandIndices[0]], 4.0);
+    expect(expanded6[kGraphic6BandIndices[3]], 2.0);
+
     expect(tester.takeException(), isNull);
   });
 
@@ -863,7 +800,8 @@ void main() {
     await tester.tapAt(Offset(sliderBox.right - 6, sliderBox.center.dy));
     await tester.pump();
     expect(dsp.config.subBassDb, closeTo(7.2, 0.05));
-    expect(dsp.config.ultraBassDb, closeTo(5.8, 0.05));
+    expect(dsp.config.ultraBassDb, closeTo(5.6, 0.05));
+    expect(dsp.config.limiterCeilingDb, lessThanOrEqualTo(-1.0));
     expect(dsp.config.preampDb, greaterThan(-2.0)); // Keeps vocals/mids loud
     expect(find.text('10'), findsOneWidget);
 

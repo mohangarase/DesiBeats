@@ -214,7 +214,7 @@ class SettingsScreen extends StatelessWidget {
                   ),
                   title: const Text('DesiBeats DSP Audio Engine'),
                   subtitle: const Text(
-                    '31-band EQ, Parametric EQ, Ultra Bass, Multiband Comp & Limiter',
+                    'BassWave™, 6-Band Music EQ, Vocal & Instrument Clarity, Earbud Anti-Clip',
                   ),
                   trailing: const Icon(Icons.chevron_right_rounded),
                   onTap: () => DspStudioScreen.open(context),

@@ -111,8 +111,23 @@ void testGraphicEq31BandResponse() {
   assert(std::abs(queryMags[0]) < 0.5f);
   assert(queryMags[1] > 8.5f && queryMags[1] < 9.5f);
 
+  // Also verify 6-Band Music EQ mode (band index 19 = 1600 Hz @ +6 dB)
+  desibeats_dsp_reset(engine);
+  desibeats_dsp_default_parameters(&p);
+  p.graphicEqEnabled = 1;
+  p.graphicMode = DSP_GRAPHIC_6_BAND;
+  p.limiterEnabled = 0;
+  p.graphicBandGainsDb[19] = 6.0f;  // 1.6 kHz band
+  desibeats_dsp_set_parameters(engine, &p);
+  auto in1600 = generateSineStereo(1600.0, 0.25f, 0.25f, frames);
+  std::vector<float> out1600(frames * 2, 0.0f);
+  desibeats_dsp_process_interleaved(engine, in1600.data(), out1600.data(), frames, 2);
+  const double boost6 =
+      computeRmsDb(out1600, 12000, frames, 0) - computeRmsDb(in1600, 12000, frames, 0);
+  assert(boost6 > 5.0 && boost6 < 7.0);
+
   desibeats_dsp_destroy(engine);
-  std::printf("[PASS] 31-Band Graphic EQ (+9 dB @ 1kHz measured=%.2f dB)\n", boostDb);
+  std::printf("[PASS] 31-Band & 6-Band Graphic EQ (+9dB=%.2f dB, +6dB@1.6k=%.2f dB)\n", boostDb, boost6);
 }
 
 void testParametricNotchFilter() {
@@ -320,6 +335,41 @@ void testDeepAndPunchBassAntiClipping() {
     if (std::abs(out[i]) >= maxAllowed - 0.002f) ++hardClipped;
   }
   assert(hardClipped < 200);
+
+  // Also verify BassWave does NOT duck mid/high vocals when heavy 55 Hz bass plays simultaneously
+  desibeats_dsp_reset(engine);
+  desibeats_dsp_default_parameters(&p);
+  p.graphicEqEnabled = 0;
+  p.bassEnabled = 1;
+  p.subBassDb = 7.2f;
+  p.ultraBassDb = 5.6f;
+  p.extraBassDb = 3.0f;
+  p.punchBassIntensity = 0.85f;
+  p.bassCompressorAmount = 0.30f;
+  p.vocalEnabled = 1;
+  p.vocalEnhanceAmount = 0.50f;
+  p.vocalClarityAmount = 0.60f;
+  p.limiterEnabled = 1;
+  p.limiterCeilingDb = -1.0f;
+  desibeats_dsp_set_parameters(engine, &p);
+
+  const int mixFrames = 24000;
+  std::vector<float> mixIn(mixFrames * 2, 0.0f);
+  for (int i = 0; i < mixFrames; ++i) {
+    const float bass = 0.55f * static_cast<float>(std::sin(kTwoPi * 55.0 * i / kSampleRate));
+    const float vocal = 0.20f * static_cast<float>(std::sin(kTwoPi * 2500.0 * i / kSampleRate));
+    mixIn[i * 2] = bass + vocal;
+    mixIn[i * 2 + 1] = bass + vocal;
+  }
+  std::vector<float> mixOut(mixFrames * 2, 0.0f);
+  desibeats_dsp_process_interleaved(engine, mixIn.data(), mixOut.data(), mixFrames, 2);
+  const double vocalInDb = measureGoertzelPowerDb(mixIn, 14400, mixFrames, 2500.0);
+  const double vocalOutDb = measureGoertzelPowerDb(mixOut, 14400, mixFrames, 2500.0);
+  assert(vocalOutDb >= vocalInDb - 0.5);
+  const float btCeil = std::pow(10.0f, -1.0f / 20.0f) + 0.002f;
+  for (int i = 2000; i < mixFrames * 2; ++i) {
+    assert(std::abs(mixOut[i]) <= btCeil);
+  }
 
   // Also test Gain Staging ON/OFF toggle
   desibeats_dsp_reset(engine);

@@ -21,7 +21,7 @@ void DspEngine::defaultParameters(DspParameters& out) noexcept {
   out.preampDb = 0.0f;
 
   out.graphicEqEnabled = 1;
-  out.graphicMode = DSP_GRAPHIC_10_BAND;
+  out.graphicMode = DSP_GRAPHIC_6_BAND;
   for (int i = 0; i < DESIBEATS_GRAPHIC_BANDS; ++i) {
     out.graphicBandGainsDb[i] = 0.0f;
     out.graphicBandFilterTypes[i] = DSP_FILTER_PEAK;
@@ -76,15 +76,15 @@ void DspEngine::defaultParameters(DspParameters& out) noexcept {
   out.mbLowMidCrossoverHz = 220.0f;
   out.mbMidHighCrossoverHz = 3200.0f;
   out.mbStereoLinked = 1;
-  out.mbLow = {-16.0f, 3.0f, 15.0f, 140.0f, 4.0f, 0.0f};
-  out.mbMid = {-18.0f, 2.5f, 10.0f, 120.0f, 4.0f, 0.0f};
-  out.mbHigh = {-20.0f, 2.5f, 6.0f, 90.0f, 4.0f, 0.0f};
+  out.mbLow = {-14.0f, 2.2f, 18.0f, 150.0f, 6.0f, 0.0f};
+  out.mbMid = {-15.0f, 2.0f, 12.0f, 130.0f, 6.0f, 0.0f};
+  out.mbHigh = {-16.0f, 2.0f, 8.0f, 100.0f, 6.0f, 0.0f};
 
   out.limiterEnabled = 1;
-  out.limiterCeilingDb = -0.3f;
-  out.limiterAttackMs = 0.8f;
-  out.limiterReleaseMs = 80.0f;
-  out.limiterLookaheadMs = 2.5f;
+  out.limiterCeilingDb = -1.0f;
+  out.limiterAttackMs = 1.0f;
+  out.limiterReleaseMs = 95.0f;
+  out.limiterLookaheadMs = 3.0f;
 
   out.stereoEnabled = 0;
   out.stereoWidth = 1.0f;
@@ -329,6 +329,7 @@ void DspEngine::computeFrequencyResponse(
     return;
   }
 
+  static constexpr int k6BandIdx[6] = {5, 9, 14, 19, 23, 28};
   static constexpr int k10BandIdx[10] = {2, 5, 8, 11, 14, 17, 20, 23, 26, 29};
   static constexpr int k15BandIdx[15] = {
       1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29};
@@ -336,7 +337,10 @@ void DspEngine::computeFrequencyResponse(
   bool activeGraphic[DESIBEATS_GRAPHIC_BANDS]{};
   double graphicQ = 4.31;
   if (latest.graphicEqEnabled != 0) {
-    if (latest.graphicMode == DSP_GRAPHIC_10_BAND) {
+    if (latest.graphicMode == DSP_GRAPHIC_6_BAND) {
+      graphicQ = 0.90;
+      for (int idx : k6BandIdx) activeGraphic[idx] = true;
+    } else if (latest.graphicMode == DSP_GRAPHIC_10_BAND) {
       graphicQ = 1.414;
       for (int idx : k10BandIdx) activeGraphic[idx] = true;
     } else if (latest.graphicMode == DSP_GRAPHIC_15_BAND) {

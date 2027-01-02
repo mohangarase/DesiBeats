@@ -473,7 +473,7 @@ class HardwareFaderBank extends StatelessWidget {
                             child: Text(
                               formatFreqHz(freq),
                               style: TextStyle(
-                                fontSize: count <= 10 ? 9.5 : 10.5,
+                                fontSize: count <= 6 ? 11.0 : (count <= 10 ? 9.5 : 10.5),
                                 fontWeight: FontWeight.w600,
                                 color: enabled
                                     ? AppColors.textPrimary

@@ -7,10 +7,9 @@ import '../../../state/dsp_provider.dart';
 import '../widgets/bass_wave_card.dart';
 import '../widgets/dsp_graphs.dart';
 import '../widgets/dsp_studio_widgets.dart';
-import '../widgets/easy_sound_tuner_card.dart';
 import '../widgets/hardware_eq_console.dart';
 
-/// Panel 1: Main Equalizer (Master Overview, Preamp, Interactive Curve, Quick Toggles, Pipeline Order)
+/// Panel 1: Main Sound Studio (BassWave, Vocal & Instrument Clarity, Presets, 10-Band EQ)
 class MainEqualizerPanel extends StatelessWidget {
   const MainEqualizerPanel({
     super.key,
@@ -21,13 +20,47 @@ class MainEqualizerPanel extends StatelessWidget {
   final DspProvider dsp;
   final ValueChanged<int> onJumpToPanel;
 
+  void _applyClarityProfile(
+    DspConfiguration cfg, {
+    required bool enabled,
+    required double vocalAmt,
+    required double clarityAmt,
+    required double trebleDb,
+    required double detailAmt,
+  }) {
+    dsp.updateConfig(
+      cfg.copyWith(
+        globalBypass: false,
+        vocalEnabled: enabled && (vocalAmt > 0.01 || clarityAmt > 0.01),
+        vocalEnhanceAmount: vocalAmt,
+        vocalClarityAmount: clarityAmt,
+        trebleEnabled: enabled && (trebleDb.abs() > 0.05 || detailAmt > 0.01),
+        trebleEnhanceDb: trebleDb,
+        highFreqDetail: detailAmt,
+        exciterEnabled: false,
+        multibandEnabled: false,
+        loudnessEnabled: false,
+        limiterEnabled: true,
+        limiterCeilingDb: cfg.limiterCeilingDb > -0.8 ? -1.0 : cfg.limiterCeilingDb,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final cfg = dsp.config;
     final activePreset = dsp.findPresetById(dsp.activePresetId);
     final globalEq = dsp.globalEqState;
+    final clarityOn = (cfg.vocalEnabled || cfg.trebleEnabled) && !dsp.isGlobalBypass;
+    final vocalPct = cfg.vocalEnabled ? cfg.vocalEnhanceAmount.clamp(0.0, 1.0) : 0.0;
+    final instrumentPct = cfg.trebleEnabled
+        ? ((cfg.trebleEnhanceDb.clamp(0.0, 6.0) / 6.0) * 0.65 +
+                cfg.highFreqDetail.clamp(0.0, 1.0) * 0.35)
+            .clamp(0.0, 1.0)
+        : 0.0;
 
     return ListView(
+      key: const ValueKey('main_sound_studio_list'),
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
       children: [
         ValueListenableBuilder<DspTelemetrySnapshot>(
@@ -36,13 +69,179 @@ class MainEqualizerPanel extends StatelessWidget {
             responseDb: dsp.frequencyResponseDb,
             outputSpectrum: t.outputSpectrum,
             parametricNodes: cfg.parametricNodes,
-            showParametricNodes: cfg.parametricEqEnabled,
+            showParametricNodes: false,
             bypassed: dsp.isGlobalBypass,
-            height: 135,
+            height: 125,
           ),
         ),
         const SizedBox(height: 12),
         BassWaveCard(dsp: dsp),
+        DspSectionCard(
+          title: 'Vocal & Instrument Clarity',
+          subtitle: 'Clear front vocals & crisp instruments without harshness',
+          enabled: clarityOn,
+          onToggle: (on) {
+            if (on) {
+              _applyClarityProfile(
+                cfg,
+                enabled: true,
+                vocalAmt: vocalPct > 0.05 ? vocalPct : 0.45,
+                clarityAmt: 0.55,
+                trebleDb: instrumentPct > 0.05 ? instrumentPct * 5.0 : 2.2,
+                detailAmt: 0.30,
+              );
+            } else {
+              _applyClarityProfile(
+                cfg,
+                enabled: false,
+                vocalAmt: 0.0,
+                clarityAmt: 0.0,
+                trebleDb: 0.0,
+                detailAmt: 0.0,
+              );
+            }
+          },
+          trailing: TextButton(
+            key: const ValueKey('clarity_studio_preset_btn'),
+            onPressed: () => _applyClarityProfile(
+              cfg,
+              enabled: true,
+              vocalAmt: 0.55,
+              clarityAmt: 0.65,
+              trebleDb: 2.5,
+              detailAmt: 0.35,
+            ),
+            child: const Text('Clear Boost'),
+          ),
+          child: Column(
+            children: [
+              DspSliderTile(
+                key: const ValueKey('vocal_presence_slider'),
+                label: 'Vocal Clarity (Voice + De-Mud)',
+                valueText: '${(vocalPct * 100).round()}%',
+                value: vocalPct,
+                min: 0.0,
+                max: 1.0,
+                divisions: 20,
+                onChanged: (v) => _applyClarityProfile(
+                  cfg,
+                  enabled: v > 0.01 || instrumentPct > 0.01,
+                  vocalAmt: v,
+                  clarityAmt: (v * 0.85 + 0.15).clamp(0.0, 1.0),
+                  trebleDb: instrumentPct * 5.0,
+                  detailAmt: instrumentPct * 0.5,
+                ),
+              ),
+              DspSliderTile(
+                key: const ValueKey('instrument_air_slider'),
+                label: 'Instrument Detail (Guitar / Tabla / Hi-Hats)',
+                valueText: '${(instrumentPct * 100).round()}%',
+                value: instrumentPct,
+                min: 0.0,
+                max: 1.0,
+                divisions: 20,
+                onChanged: (v) => _applyClarityProfile(
+                  cfg,
+                  enabled: vocalPct > 0.01 || v > 0.01,
+                  vocalAmt: vocalPct,
+                  clarityAmt: vocalPct > 0.01 ? (vocalPct * 0.85 + 0.15) : 0.35,
+                  trebleDb: double.parse((v * 5.0).toStringAsFixed(1)),
+                  detailAmt: double.parse((v * 0.5).toStringAsFixed(2)),
+                ),
+              ),
+            ],
+          ),
+        ),
+        DspSectionCard(
+          title: 'Sound Presets',
+          subtitle: activePreset?.description ?? 'Custom DesiBeats tuning',
+          trailing: TextButton(
+            onPressed: () => onJumpToPanel(3),
+            child: const Text('Manage'),
+          ),
+          child: SizedBox(
+            height: 38,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: kBuiltInDspPresets.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 8),
+              itemBuilder: (_, idx) {
+                final preset = kBuiltInDspPresets[idx];
+                final selected = dsp.activePresetId == preset.id;
+                return ChoiceChip(
+                  key: ValueKey('quick_preset_${preset.id}'),
+                  label: Text(preset.name),
+                  selected: selected,
+                  onSelected: (_) => dsp.applyPreset(preset),
+                  selectedColor: AppColors.steelAccent,
+                  backgroundColor: AppColors.oxfordBlue,
+                  labelStyle: TextStyle(
+                    color: selected
+                        ? AppColors.textPrimary
+                        : AppColors.textSecondary,
+                    fontSize: 12,
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+        DspSectionCard(
+          title: '6-Band Music Equalizer',
+          subtitle: '63 Hz • 160 Hz • 500 Hz • 1.6 kHz • 4 kHz • 12.5 kHz',
+          enabled: cfg.graphicEqEnabled && !dsp.isGlobalBypass,
+          onToggle: (v) => dsp.updateConfig(
+            cfg.copyWith(
+              globalBypass: false,
+              graphicEqEnabled: v,
+              graphicMode: DspGraphicMode.band6,
+            ),
+          ),
+          trailing: TextButton(
+            onPressed: dsp.resetGraphicEq,
+            child: const Text('Flat'),
+          ),
+          child: HardwareGraphicDeck(
+            bandIndices: kGraphic6BandIndices,
+            gainsDb: cfg.graphicBandGainsDb,
+            filterTypes: cfg.graphicBandFilterTypes,
+            preampDb: cfg.preampDb,
+            enabled: cfg.graphicEqEnabled && !dsp.isGlobalBypass,
+            onPreampChanged: (v) =>
+                dsp.updateConfig(cfg.copyWith(preampDb: v)),
+            onBandChanged: (bandIdx, v) {
+              final next = List<double>.from(cfg.graphicBandGainsDb);
+              next[bandIdx] = v;
+              var maxBoost = 0.0;
+              for (final idx in kGraphic6BandIndices) {
+                if (next[idx] > maxBoost) maxBoost = next[idx];
+              }
+              final bassTrim = cfg.bassEnabled ? 0.8 : 0.0;
+              final autoPreamp =
+                  -((maxBoost * 0.40) + bassTrim).clamp(0.0, 5.5);
+              dsp.updateConfig(
+                cfg.copyWith(
+                  globalBypass: false,
+                  gainStagingEnabled: true,
+                  preampDb: double.parse(autoPreamp.toStringAsFixed(2)),
+                  graphicEqEnabled: true,
+                  graphicMode: DspGraphicMode.band6,
+                  graphicBandGainsDb: next,
+                  limiterEnabled: true,
+                  limiterCeilingDb:
+                      cfg.limiterCeilingDb > -0.8 ? -1.0 : cfg.limiterCeilingDb,
+                ),
+              );
+            },
+            onFilterTypeChanged: (bandIdx, code) {
+              final nextTypes = List<int>.from(cfg.graphicBandFilterTypes);
+              nextTypes[bandIdx] = code;
+              dsp.updateConfig(
+                cfg.copyWith(graphicBandFilterTypes: nextTypes),
+              );
+            },
+          ),
+        ),
         DspSectionCard(
           title: 'System-Wide Global Equalizer',
           subtitle: globalEq.supported
@@ -90,414 +289,11 @@ class MainEqualizerPanel extends StatelessWidget {
                     style: TextStyle(fontSize: 11),
                   ),
                 ),
-                if (globalEq.enabled && globalEq.sessions.isNotEmpty) ...[
-                  const Divider(height: 12),
-                  const Text(
-                    'Attached External Apps',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                      color: AppColors.accentSoft,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  ...globalEq.sessions.map(
-                    (s) => Padding(
-                      padding: const EdgeInsets.only(bottom: 4),
-                      child: Row(
-                        children: [
-                          Icon(
-                            s.active
-                                ? Icons.graphic_eq_rounded
-                                : Icons.warning_amber_rounded,
-                            size: 16,
-                            color: s.active ? AppColors.success : AppColors.warning,
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              '${s.appLabel} (#${s.sessionId}) • ${s.backendName}',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontSize: 11.5,
-                                color: AppColors.textPrimary,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
               ],
             ],
           ),
         ),
-        DspSectionCard(
-          title: 'Active Preset & Gain Staging',
-          subtitle: cfg.gainStagingEnabled
-              ? '${activePreset?.name ?? 'Custom'} • Active'
-              : '${activePreset?.name ?? 'Custom'} • Gain Staging Bypassed',
-          enabled: cfg.gainStagingEnabled,
-          onToggle: (v) => dsp.updateConfig(
-            cfg.copyWith(gainStagingEnabled: v),
-            markCustomPreset: false,
-          ),
-          trailing: TextButton(
-            onPressed: () => onJumpToPanel(11),
-            child: const Text('All Presets'),
-          ),
-          child: Column(
-            children: [
-              SizedBox(
-                height: 36,
-                child: ListView.separated(
-                  scrollDirection: Axis.horizontal,
-                  itemCount: kBuiltInDspPresets.length,
-                  separatorBuilder: (_, _) => const SizedBox(width: 8),
-                  itemBuilder: (_, idx) {
-                    final preset = kBuiltInDspPresets[idx];
-                    final selected = dsp.activePresetId == preset.id;
-                    return ChoiceChip(
-                      label: Text(preset.name),
-                      selected: selected,
-                      onSelected: (_) => dsp.applyPreset(preset),
-                      selectedColor: AppColors.steelAccent,
-                      backgroundColor: AppColors.oxfordBlue,
-                      labelStyle: TextStyle(
-                        color: selected
-                            ? AppColors.textPrimary
-                            : AppColors.textSecondary,
-                        fontSize: 12,
-                      ),
-                    );
-                  },
-                ),
-              ),
-              const SizedBox(height: 10),
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      cfg.gainStagingEnabled
-                          ? 'Gain Staging ON (Input Trim + Preamp)'
-                          : 'Gain Staging OFF (0.0 dB Unity Pass)',
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w600,
-                        color: cfg.gainStagingEnabled
-                            ? AppColors.accentSoft
-                            : AppColors.textSecondary,
-                      ),
-                    ),
-                  ),
-                  TextButton.icon(
-                    key: const ValueKey('gain_staging_default_btn'),
-                    style: TextButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 4,
-                      ),
-                      minimumSize: Size.zero,
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    ),
-                    onPressed: dsp.restoreDefaultGainStaging,
-                    icon: const Icon(Icons.tune_rounded, size: 14),
-                    label: const Text('Default', style: TextStyle(fontSize: 12)),
-                  ),
-                  const SizedBox(width: 4),
-                  TextButton.icon(
-                    key: const ValueKey('gain_staging_reset_btn'),
-                    style: TextButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 4,
-                      ),
-                      minimumSize: Size.zero,
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    ),
-                    onPressed: dsp.resetGainStagingFlat,
-                    icon: const Icon(Icons.restart_alt_rounded, size: 14),
-                    label: const Text('Reset', style: TextStyle(fontSize: 12)),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 6),
-              IgnorePointer(
-                ignoring: !cfg.gainStagingEnabled,
-                child: AnimatedOpacity(
-                  opacity: cfg.gainStagingEnabled ? 1.0 : 0.45,
-                  duration: const Duration(milliseconds: 180),
-                  child: Column(
-                    children: [
-                      DspSliderTile(
-                        label: 'Input Trim Gain',
-                        valueText: cfg.gainStagingEnabled
-                            ? '${cfg.inputGainDb.toStringAsFixed(1)} dB'
-                            : 'Bypassed',
-                        value: cfg.inputGainDb,
-                        min: -18.0,
-                        max: 12.0,
-                        divisions: 60,
-                        onChanged: (v) =>
-                            dsp.updateConfig(cfg.copyWith(inputGainDb: v)),
-                      ),
-                      DspSliderTile(
-                        label: 'EQ Preamp Headroom',
-                        valueText: cfg.gainStagingEnabled
-                            ? '${cfg.preampDb.toStringAsFixed(1)} dB'
-                            : 'Bypassed',
-                        value: cfg.preampDb,
-                        min: -18.0,
-                        max: 12.0,
-                        divisions: 60,
-                        onChanged: (v) =>
-                            dsp.updateConfig(cfg.copyWith(preampDb: v)),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-        DspSectionCard(
-          title: '10-Band Audiophile Equalizer',
-          subtitle: 'Clean 31 Hz – 16 kHz tone shaping without loudness loss',
-          enabled: cfg.graphicEqEnabled && !dsp.isGlobalBypass,
-          onToggle: (v) => dsp.updateConfig(
-            cfg.copyWith(
-              globalBypass: false,
-              graphicEqEnabled: v,
-              graphicMode: DspGraphicMode.band10,
-            ),
-          ),
-          trailing: TextButton(
-            onPressed: dsp.resetGraphicEq,
-            child: const Text('Flat'),
-          ),
-          child: HardwareGraphicDeck(
-            bandIndices: kGraphic10BandIndices,
-            gainsDb: cfg.graphicBandGainsDb,
-            filterTypes: cfg.graphicBandFilterTypes,
-            preampDb: cfg.preampDb,
-            enabled: cfg.graphicEqEnabled && !dsp.isGlobalBypass,
-            onPreampChanged: (v) =>
-                dsp.updateConfig(cfg.copyWith(preampDb: v)),
-            onBandChanged: (bandIdx, v) {
-              final next = List<double>.from(cfg.graphicBandGainsDb);
-              next[bandIdx] = v;
-              dsp.updateConfig(
-                cfg.copyWith(
-                  globalBypass: false,
-                  graphicEqEnabled: true,
-                  graphicMode: DspGraphicMode.band10,
-                  graphicBandGainsDb: next,
-                ),
-              );
-            },
-            onFilterTypeChanged: (bandIdx, code) {
-              final nextTypes = List<int>.from(cfg.graphicBandFilterTypes);
-              nextTypes[bandIdx] = code;
-              dsp.updateConfig(
-                cfg.copyWith(graphicBandFilterTypes: nextTypes),
-              );
-            },
-          ),
-        ),
-        EasySoundTunerCard(dsp: dsp),
-        DspSectionCard(
-          title: 'DSP Modules Quick Matrix',
-          subtitle: 'Individual real-time enable/bypass switches',
-          child: Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              _ModulePill(
-                label: 'Graphic EQ',
-                enabled: cfg.graphicEqEnabled,
-                onToggle: () => dsp.updateConfig(
-                  cfg.copyWith(graphicEqEnabled: !cfg.graphicEqEnabled),
-                ),
-                onOpen: () => onJumpToPanel(1),
-              ),
-              _ModulePill(
-                label: 'Parametric EQ',
-                enabled: cfg.parametricEqEnabled,
-                onToggle: () => dsp.updateConfig(
-                  cfg.copyWith(parametricEqEnabled: !cfg.parametricEqEnabled),
-                ),
-                onOpen: () => onJumpToPanel(2),
-              ),
-              _ModulePill(
-                label: 'Ultra Bass',
-                enabled: cfg.bassEnabled,
-                onToggle: () => dsp.updateConfig(
-                  cfg.copyWith(bassEnabled: !cfg.bassEnabled),
-                ),
-                onOpen: () => onJumpToPanel(3),
-              ),
-              _ModulePill(
-                label: 'Harmonic Bass',
-                enabled: cfg.harmonicBassEnabled,
-                onToggle: () => dsp.updateConfig(
-                  cfg.copyWith(harmonicBassEnabled: !cfg.harmonicBassEnabled),
-                ),
-                onOpen: () => onJumpToPanel(4),
-              ),
-              _ModulePill(
-                label: 'Dynamic EQ',
-                enabled: cfg.dynamicEqEnabled,
-                onToggle: () => dsp.updateConfig(
-                  cfg.copyWith(dynamicEqEnabled: !cfg.dynamicEqEnabled),
-                ),
-                onOpen: () => onJumpToPanel(5),
-              ),
-              _ModulePill(
-                label: 'Multiband Comp',
-                enabled: cfg.multibandEnabled,
-                onToggle: () => dsp.updateConfig(
-                  cfg.copyWith(multibandEnabled: !cfg.multibandEnabled),
-                ),
-                onOpen: () => onJumpToPanel(6),
-              ),
-              _ModulePill(
-                label: 'Limiter',
-                enabled: cfg.limiterEnabled,
-                onToggle: () => dsp.updateConfig(
-                  cfg.copyWith(limiterEnabled: !cfg.limiterEnabled),
-                ),
-                onOpen: () => onJumpToPanel(7),
-              ),
-              _ModulePill(
-                label: 'Stereo Spatial',
-                enabled: cfg.stereoEnabled,
-                onToggle: () => dsp.updateConfig(
-                  cfg.copyWith(stereoEnabled: !cfg.stereoEnabled),
-                ),
-                onOpen: () => onJumpToPanel(8),
-              ),
-              _ModulePill(
-                label: 'Reverb / Vocal / Exciter',
-                enabled: cfg.reverbEnabled || cfg.vocalEnabled || cfg.exciterEnabled,
-                onToggle: () => dsp.updateConfig(
-                  cfg.copyWith(reverbEnabled: !cfg.reverbEnabled),
-                ),
-                onOpen: () => onJumpToPanel(9),
-              ),
-            ],
-          ),
-        ),
-        DspSectionCard(
-          title: 'Configurable Signal Chain Order',
-          subtitle: 'Input/Preamp first • Reorder modular stages • True-Peak Limiter last',
-          trailing: TextButton(
-            onPressed: () => dsp.updateConfig(
-              cfg.copyWith(moduleOrder: const [0, 1, 2, 3, 4, 5, 6]),
-            ),
-            child: const Text('Default'),
-          ),
-          child: ReorderableListView.builder(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            itemCount: cfg.moduleOrder.length,
-            onReorderItem: (oldIndex, newIndex) {
-              final nextOrder = List<int>.from(cfg.moduleOrder);
-              final item = nextOrder.removeAt(oldIndex);
-              nextOrder.insert(newIndex, item);
-              dsp.updateConfig(cfg.copyWith(moduleOrder: nextOrder));
-            },
-            itemBuilder: (_, idx) {
-              final stage = DspPipelineStage.fromId(cfg.moduleOrder[idx]);
-              return Container(
-                key: ValueKey('stage_${stage.nativeId}'),
-                margin: const EdgeInsets.only(bottom: 6),
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                decoration: BoxDecoration(
-                  color: AppColors.oxfordBlue.withValues(alpha: 0.6),
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: AppColors.chipBorder),
-                ),
-                child: Row(
-                  children: [
-                    Text(
-                      '${idx + 1}.',
-                      style: const TextStyle(
-                        color: AppColors.accentBright,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        stage.label,
-                        style: const TextStyle(color: AppColors.textPrimary),
-                      ),
-                    ),
-                    const Icon(Icons.drag_handle_rounded, color: AppColors.textSecondary, size: 18),
-                  ],
-                ),
-              );
-            },
-          ),
-        ),
       ],
-    );
-  }
-}
-
-class _ModulePill extends StatelessWidget {
-  const _ModulePill({
-    required this.label,
-    required this.enabled,
-    required this.onToggle,
-    required this.onOpen,
-  });
-
-  final String label;
-  final bool enabled;
-  final VoidCallback onToggle;
-  final VoidCallback onOpen;
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onToggle,
-      onLongPress: onOpen,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        decoration: BoxDecoration(
-          color: enabled ? AppColors.steelBlue : AppColors.oxfordBlue.withValues(alpha: 0.5),
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(
-            color: enabled ? AppColors.accentBright : AppColors.chipBorder,
-          ),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              enabled ? Icons.check_circle_rounded : Icons.radio_button_unchecked,
-              size: 15,
-              color: enabled ? AppColors.success : AppColors.textMuted,
-            ),
-            const SizedBox(width: 6),
-            Flexible(
-              child: Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w600,
-                  color: enabled ? AppColors.textPrimary : AppColors.textSecondary,
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
     );
   }
 }
@@ -510,6 +306,8 @@ class GraphicEqualizerPanel extends StatelessWidget {
 
   List<int> _visibleIndices(DspGraphicMode mode) {
     switch (mode) {
+      case DspGraphicMode.band6:
+        return kGraphic6BandIndices;
       case DspGraphicMode.band10:
         return kGraphic10BandIndices;
       case DspGraphicMode.band15:

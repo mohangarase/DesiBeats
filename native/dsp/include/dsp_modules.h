@@ -88,6 +88,7 @@ class BassAndHarmonicEngine {
   bool harmonicEnabled_{false};
 
   LinkwitzRiley4Crossover crossover_;
+  BiquadFilter subsonicHpf_;
   BiquadFilter subShelf_;
   BiquadFilter ultraPeak_;
   BiquadFilter extraPeak_;
@@ -109,6 +110,8 @@ class BassAndHarmonicEngine {
   float punchFastDecayCoeff_{0.999f};
   float punchSlowDecayCoeff_{0.9999f};
   float bassCompEnv_{0.0f};
+  float bassHighEnv_{0.0f};
+  float bassDynGainSmooth_{1.0f};
   float bassCompAttackCoeff_{0.99f};
   float bassCompReleaseCoeff_{0.9995f};
   float prevMonoLow_{0.0f};

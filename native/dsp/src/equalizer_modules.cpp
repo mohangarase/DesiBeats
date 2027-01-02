@@ -12,7 +12,8 @@ const float kIso31Frequencies[DESIBEATS_GRAPHIC_BANDS] = {
     5000.0f, 6300.0f, 8000.0f, 10000.0f, 12500.0f, 16000.0f, 20000.0f,
 };
 
-// Indices into kIso31Frequencies for 10-band and 15-band modes
+// Indices into kIso31Frequencies for 6-band, 10-band, and 15-band modes
+static constexpr int k6BandIndices[6] = {5, 9, 14, 19, 23, 28};
 static constexpr int k10BandIndices[10] = {2, 5, 8, 11, 14, 17, 20, 23, 26, 29};
 static constexpr int k15BandIndices[15] = {
     1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29};
@@ -33,7 +34,10 @@ void GraphicEqualizerModule::updateParameters(
   activeMask_.fill(false);
 
   double defaultQ = 4.31;  // 1/3 octave ISO 31-band Q
-  if (params.graphicMode == DSP_GRAPHIC_10_BAND) {
+  if (params.graphicMode == DSP_GRAPHIC_6_BAND) {
+    defaultQ = 0.90;  // Smooth wide musical overlap across 63Hz..12.5kHz
+    for (int idx : k6BandIndices) activeMask_[idx] = true;
+  } else if (params.graphicMode == DSP_GRAPHIC_10_BAND) {
     defaultQ = 1.414;
     for (int idx : k10BandIndices) activeMask_[idx] = true;
   } else if (params.graphicMode == DSP_GRAPHIC_15_BAND) {

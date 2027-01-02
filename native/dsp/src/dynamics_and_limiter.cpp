@@ -283,8 +283,21 @@ void LoudnessAndLimiterModule::processSample(float& l, float& r) noexcept {
   }
   limiterGain_ = std::min(1.0f, limiterGain_);
 
-  l = std::clamp(delayedL * limiterGain_, -ceilingLin_, ceilingLin_);
-  r = std::clamp(delayedR * limiterGain_, -ceilingLin_, ceilingLin_);
+  l = delayedL * limiterGain_;
+  r = delayedR * limiterGain_;
+
+  // Transparent soft-ceiling safety curve keeps inter-sample peaks safely inside Bluetooth/DAC ceiling without hard-clip crackle
+  auto softCeiling = [ceil = ceilingLin_](float x) noexcept {
+    const float knee = ceil * 0.94f;
+    const float ax = std::abs(x);
+    if (ax <= knee) return x;
+    const float headroom = ceil - knee;
+    const float over = ax - knee;
+    const float compressed = knee + headroom * (over / (over + headroom));
+    return x >= 0.0f ? compressed : -compressed;
+  };
+  l = softCeiling(l);
+  r = softCeiling(r);
   limiterGrDb_ = linearToDb(limiterGain_);
 }
 

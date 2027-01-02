@@ -7,14 +7,10 @@ import '../../dsp/models/dsp_presets.dart';
 import '../../state/dsp_provider.dart';
 import '../../state/player_provider.dart';
 import '../../state/settings_provider.dart';
-import 'panels/bass_and_dynamics_panels.dart';
 import 'panels/eq_core_panels.dart';
 import 'panels/presets_and_devices_panels.dart';
 import 'panels/spatial_reverb_analyzer_panels.dart';
-import 'widgets/bass_wave_card.dart';
-import 'widgets/dsp_graphs.dart';
 import 'widgets/dsp_studio_widgets.dart';
-import 'widgets/easy_sound_tuner_card.dart';
 import 'widgets/funny_eq_view.dart';
 import 'widgets/hardware_eq_console.dart';
 
@@ -37,23 +33,14 @@ class DspStudioScreen extends StatefulWidget {
 
 class _DspStudioScreenState extends State<DspStudioScreen> {
   static const List<String> _panelTitles = [
-    'Main EQ',
-    '31-Band Graphic',
-    'Parametric EQ',
-    'Bass Engine',
-    'Harmonic Bass',
-    'Dynamic EQ',
-    'Multiband Comp',
-    'True-Peak Limiter',
-    'Stereo Spatial',
-    'Reverb & Vocal',
-    'Audio Analyzer',
-    'Preset Manager',
-    'Device Profiles',
+    'Sound Tune',
+    'Spatial & Reverb',
+    'Earbuds & Safety',
+    'Presets',
+    'Analyzer',
   ];
 
   late int _selectedPanel = widget.initialPanel.clamp(0, _panelTitles.length - 1);
-  bool _easyMode = false;
   bool _funnyEqMode = false;
   bool _linkFunnyAudioFx = true;
   bool _settingsInitialized = false;
@@ -135,18 +122,10 @@ class _DspStudioScreenState extends State<DspStudioScreen> {
           dsp: dsp,
           onJumpToPanel: (idx) => setState(() => _selectedPanel = idx),
         ),
-      1 => GraphicEqualizerPanel(dsp: dsp),
-      2 => ParametricEqualizerPanel(dsp: dsp),
-      3 => BassEnhancementPanel(dsp: dsp),
-      4 => HarmonicBassPanel(dsp: dsp),
-      5 => DynamicEqualizerPanel(dsp: dsp),
-      6 => MultibandCompressorPanel(dsp: dsp),
-      7 => TruePeakLimiterPanel(dsp: dsp),
-      8 => StereoSpatialPanel(dsp: dsp),
-      9 => ReverbAndAmbiencePanel(dsp: dsp),
-      10 => AudioAnalyzerPanel(dsp: dsp),
-      11 => PresetManagerPanel(dsp: dsp),
-      _ => DeviceProfilesAndCalibrationPanel(dsp: dsp),
+      1 => StereoSpatialPanel(dsp: dsp),
+      2 => DeviceProfilesAndCalibrationPanel(dsp: dsp),
+      3 => PresetManagerPanel(dsp: dsp),
+      _ => AudioAnalyzerPanel(dsp: dsp),
     };
   }
 
@@ -207,7 +186,7 @@ class _DspStudioScreenState extends State<DspStudioScreen> {
       ),
       body: Column(
         children: [
-          // Horizontally scrollable Easy + Funny EQ + 13-Panel Selector Bar
+          // Horizontally scrollable clean Sound Studio + Funny EQ selector bar
           SizedBox(
             height: 48,
             child: ListView(
@@ -216,33 +195,28 @@ class _DspStudioScreenState extends State<DspStudioScreen> {
               scrollDirection: Axis.horizontal,
               children: [
                 ChoiceChip(
-                  key: const ValueKey('dsp_easy_mode_chip'),
-                  avatar: Icon(
-                    Icons.auto_fix_high_rounded,
-                    size: 15,
-                    color: _easyMode
-                        ? AppColors.textPrimary
-                        : AppColors.accentBright,
-                  ),
-                  label: const Text('Easy'),
-                  selected: _easyMode,
+                  key: const ValueKey('dsp_panel_tab_0'),
+                  label: Text('1. ${_panelTitles[0]}'),
+                  selected: !_funnyEqMode && _selectedPanel == 0,
                   onSelected: (_) => setState(() {
-                    _easyMode = !_easyMode;
-                    if (_easyMode) _funnyEqMode = false;
+                    _funnyEqMode = false;
+                    _selectedPanel = 0;
                   }),
                   selectedColor: AppColors.steelAccent,
-                  backgroundColor: AppColors.oxfordBlue,
+                  backgroundColor: AppColors.oxfordBlue.withValues(alpha: 0.7),
                   side: BorderSide(
-                    color: _easyMode
+                    color: (!_funnyEqMode && _selectedPanel == 0)
                         ? AppColors.accentBright
                         : AppColors.chipBorder,
                   ),
                   labelStyle: TextStyle(
                     fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                    color: _easyMode
+                    fontWeight: (!_funnyEqMode && _selectedPanel == 0)
+                        ? FontWeight.w700
+                        : FontWeight.w500,
+                    color: (!_funnyEqMode && _selectedPanel == 0)
                         ? AppColors.textPrimary
-                        : AppColors.accentSoft,
+                        : AppColors.textSecondary,
                   ),
                 ),
                 const SizedBox(width: 8),
@@ -259,10 +233,7 @@ class _DspStudioScreenState extends State<DspStudioScreen> {
                   selected: _funnyEqMode,
                   onSelected: (_) {
                     final next = !_funnyEqMode;
-                    setState(() {
-                      _funnyEqMode = next;
-                      if (next) _easyMode = false;
-                    });
+                    setState(() => _funnyEqMode = next);
                     if (next && _linkFunnyAudioFx) {
                       _applyFunnyEqSound(_funnyEqStyle, dsp);
                     }
@@ -282,15 +253,13 @@ class _DspStudioScreenState extends State<DspStudioScreen> {
                         : const Color(0xFFFFE57F),
                   ),
                 ),
-                for (var idx = 0; idx < _panelTitles.length; idx++) ...[
+                for (var idx = 1; idx < _panelTitles.length; idx++) ...[
                   const SizedBox(width: 8),
                   ChoiceChip(
                     key: ValueKey('dsp_panel_tab_$idx'),
                     label: Text('${idx + 1}. ${_panelTitles[idx]}'),
-                    selected:
-                        !_easyMode && !_funnyEqMode && idx == _selectedPanel,
+                    selected: !_funnyEqMode && idx == _selectedPanel,
                     onSelected: (_) => setState(() {
-                      _easyMode = false;
                       _funnyEqMode = false;
                       _selectedPanel = idx;
                     }),
@@ -298,21 +267,18 @@ class _DspStudioScreenState extends State<DspStudioScreen> {
                     backgroundColor:
                         AppColors.oxfordBlue.withValues(alpha: 0.7),
                     side: BorderSide(
-                      color:
-                          (!_easyMode && !_funnyEqMode && idx == _selectedPanel)
-                              ? AppColors.accentBright
-                              : AppColors.chipBorder,
+                      color: (!_funnyEqMode && idx == _selectedPanel)
+                          ? AppColors.accentBright
+                          : AppColors.chipBorder,
                     ),
                     labelStyle: TextStyle(
                       fontSize: 12,
-                      fontWeight:
-                          (!_easyMode && !_funnyEqMode && idx == _selectedPanel)
-                              ? FontWeight.w700
-                              : FontWeight.w500,
-                      color:
-                          (!_easyMode && !_funnyEqMode && idx == _selectedPanel)
-                              ? AppColors.textPrimary
-                              : AppColors.textSecondary,
+                      fontWeight: (!_funnyEqMode && idx == _selectedPanel)
+                          ? FontWeight.w700
+                          : FontWeight.w500,
+                      color: (!_funnyEqMode && idx == _selectedPanel)
+                          ? AppColors.textPrimary
+                          : AppColors.textSecondary,
                     ),
                   ),
                 ],
@@ -323,98 +289,10 @@ class _DspStudioScreenState extends State<DspStudioScreen> {
           Expanded(
             child: _funnyEqMode
                 ? _buildFunnyEqView(dsp)
-                : _easyMode
-                    ? _buildEasyView(dsp)
-                    : _buildPanel(_selectedPanel, dsp),
+                : _buildPanel(_selectedPanel, dsp),
           ),
         ],
       ),
-    );
-  }
-
-  Widget _buildEasyView(DspProvider dsp) {
-    final cfg = dsp.config;
-    final globalEq = dsp.globalEqState;
-    return ListView(
-      key: const ValueKey('dsp_easy_view_list'),
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
-      children: [
-        ValueListenableBuilder<DspTelemetrySnapshot>(
-          valueListenable: dsp.telemetryNotifier,
-          builder: (_, t, _) => FrequencyResponseGraph(
-            responseDb: dsp.frequencyResponseDb,
-            outputSpectrum: t.outputSpectrum,
-            parametricNodes: cfg.parametricNodes,
-            showParametricNodes: cfg.parametricEqEnabled,
-            bypassed: dsp.isGlobalBypass,
-            height: 150,
-          ),
-        ),
-        const SizedBox(height: 12),
-        EasySoundTunerCard(
-          dsp: dsp,
-          onSwitchToPro: () => setState(() => _easyMode = false),
-        ),
-        BassWaveCard(dsp: dsp),
-        DspSectionCard(
-          title: '10-Band Clean Equalizer',
-          subtitle: 'Focused 10-band tone shaping paired with BassWave™',
-          enabled: cfg.graphicEqEnabled && !dsp.isGlobalBypass,
-          onToggle: (v) => dsp.updateConfig(
-            cfg.copyWith(
-              globalBypass: false,
-              graphicEqEnabled: v,
-              graphicMode: DspGraphicMode.band10,
-            ),
-          ),
-          trailing: TextButton(
-            onPressed: dsp.resetGraphicEq,
-            child: const Text('Flat'),
-          ),
-          child: HardwareGraphicDeck(
-            bandIndices: kGraphic10BandIndices,
-            gainsDb: cfg.graphicBandGainsDb,
-            filterTypes: cfg.graphicBandFilterTypes,
-            preampDb: cfg.preampDb,
-            enabled: cfg.graphicEqEnabled && !dsp.isGlobalBypass,
-            onPreampChanged: (v) =>
-                dsp.updateConfig(cfg.copyWith(preampDb: v)),
-            onBandChanged: (bandIdx, v) {
-              final next = List<double>.from(cfg.graphicBandGainsDb);
-              next[bandIdx] = v;
-              dsp.updateConfig(
-                cfg.copyWith(
-                  globalBypass: false,
-                  graphicEqEnabled: true,
-                  graphicMode: DspGraphicMode.band10,
-                  graphicBandGainsDb: next,
-                ),
-              );
-            },
-            onFilterTypeChanged: (bandIdx, code) {
-              final nextTypes = List<int>.from(cfg.graphicBandFilterTypes);
-              nextTypes[bandIdx] = code;
-              dsp.updateConfig(
-                cfg.copyWith(graphicBandFilterTypes: nextTypes),
-              );
-            },
-          ),
-        ),
-        if (globalEq.supported)
-          DspSectionCard(
-            title: 'External Apps Equalizer',
-            subtitle: globalEq.statusMessage,
-            enabled: globalEq.enabled,
-            onToggle: (v) => dsp.setGlobalEqualizerEnabled(v),
-            child: Text(
-              dsp.globalEqPlatformNote,
-              style: const TextStyle(
-                fontSize: 11.5,
-                color: AppColors.textSecondary,
-              ),
-            ),
-          ),
-      ],
     );
   }
 

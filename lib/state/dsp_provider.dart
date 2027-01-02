@@ -22,10 +22,10 @@ class DspProvider extends ChangeNotifier {
     _initGlobalEqualizer();
   }
 
-  static const String _kConfigKey = 'desibeats_dsp_active_config_v1';
-  static const String _kPresetIdKey = 'desibeats_dsp_active_preset_v1';
+  static const String _kConfigKey = 'desibeats_dsp_active_config_v3';
+  static const String _kPresetIdKey = 'desibeats_dsp_active_preset_v3';
   static const String _kCustomPresetsKey = 'desibeats_dsp_custom_presets_v1';
-  static const String _kDeviceProfilesKey = 'desibeats_dsp_device_profiles_v1';
+  static const String _kDeviceProfilesKey = 'desibeats_dsp_device_profiles_v3';
   static const String _kAutoSwitchDeviceKey = 'desibeats_dsp_auto_device_v1';
   static const String _kCustomCalibrationsKey = 'desibeats_dsp_custom_cals_v1';
   static const String _kActiveCalIdKey = 'desibeats_dsp_active_cal_id_v1';
@@ -242,7 +242,7 @@ class DspProvider extends ChangeNotifier {
             config: hp.config,
             calibrationProfileId: route == AudioDeviceRouteType.bluetooth
                 ? 'cal_bt_sbc_rescue'
-                : 'cal_harman_oe',
+                : 'cal_iem_reference',
           );
         }
         return AudioDeviceProfile(
@@ -250,9 +250,7 @@ class DspProvider extends ChangeNotifier {
           deviceLabel: route.label,
           presetId: 'studio_reference',
           config: const DspConfiguration(),
-          calibrationProfileId: route == AudioDeviceRouteType.mobileSpeaker
-              ? 'cal_phone_speaker'
-              : null,
+          calibrationProfileId: null,
         );
       });
     }

@@ -40,16 +40,17 @@ class BassWaveCard extends StatelessWidget {
           subHarmonicAmount: 0.0,
           preampDb: 0.0,
           multibandEnabled: false,
+          loudnessEnabled: false,
           limiterEnabled: true,
-          limiterCeilingDb: -0.3,
+          limiterCeilingDb: -1.0,
         ),
       );
       return;
     }
 
-    // Minimal global trim so vocals/treble stay 100% loud while dynamic
-    // BassWave headroom handles heavy sub peaks cleanly.
-    final safePreampDb = -((safeLevel * 0.14).clamp(0.0, 1.5));
+    // Balanced negative headroom keeps vocals & instruments full-volume while the
+    // independent low-band headroom controller keeps Bluetooth earbuds clip-free.
+    final safePreampDb = -((safeLevel * 0.18).clamp(0.4, 1.8));
 
     dsp.updateConfig(
       cfg.copyWith(
@@ -59,26 +60,23 @@ class BassWaveCard extends StatelessWidget {
         preampDb: double.parse(safePreampDb.toStringAsFixed(2)),
         bassEnabled: true,
         subBassDb: double.parse((safeLevel * 0.72).toStringAsFixed(2)),
-        ultraBassDb: double.parse((safeLevel * 0.58).toStringAsFixed(2)),
-        extraBassDb: double.parse((safeLevel * 0.34).toStringAsFixed(2)),
+        ultraBassDb: double.parse((safeLevel * 0.56).toStringAsFixed(2)),
+        extraBassDb: double.parse((safeLevel * 0.30).toStringAsFixed(2)),
         punchBassIntensity:
-            double.parse((0.25 + safeLevel * 0.065).clamp(0.0, 0.90).toStringAsFixed(2)),
+            double.parse((0.25 + safeLevel * 0.06).clamp(0.0, 0.85).toStringAsFixed(2)),
         bassClarity:
-            double.parse((0.48 + safeLevel * 0.042).clamp(0.48, 0.90).toStringAsFixed(2)),
-        bassCrossoverHz: 110.0,
-        bassRangeMaxHz: 140.0,
+            double.parse((0.55 + safeLevel * 0.035).clamp(0.55, 0.90).toStringAsFixed(2)),
+        bassCrossoverHz: 115.0,
+        bassRangeMaxHz: 145.0,
         bassMonoEnabled: true,
-        bassCompressorAmount: 0.25,
-        harmonicBassEnabled: safeLevel >= 2,
-        harmonicIntensity:
-            double.parse((safeLevel * 0.032).clamp(0.0, 0.32).toStringAsFixed(2)),
-        subHarmonicAmount: safeLevel >= 6
-            ? double.parse(((safeLevel - 5) * 0.04).toStringAsFixed(2))
-            : 0.0,
-        harmonicSaturation: 0.26,
+        bassCompressorAmount: 0.30,
+        harmonicBassEnabled: false,
+        harmonicIntensity: 0.0,
+        subHarmonicAmount: 0.0,
         multibandEnabled: false,
+        loudnessEnabled: false,
         limiterEnabled: true,
-        limiterCeilingDb: -0.3,
+        limiterCeilingDb: -1.0,
       ),
     );
   }
@@ -147,7 +145,7 @@ class BassWaveCard extends StatelessWidget {
                             borderRadius: BorderRadius.circular(10),
                           ),
                           child: Text(
-                            enabled ? 'Fidelity' : 'OFF',
+                            enabled ? 'Earbud Safe' : 'OFF',
                             style: TextStyle(
                               fontSize: 10,
                               fontWeight: FontWeight.w700,
@@ -161,7 +159,7 @@ class BassWaveCard extends StatelessWidget {
                     ),
                     const SizedBox(height: 4),
                     const Text(
-                      'Dynamically boost bass to deliver deep bass with clarity and fidelity.',
+                      'Deep tight bass without drowning vocals or crackling on earbuds.',
                       style: TextStyle(
                         fontSize: 12.5,
                         height: 1.32,

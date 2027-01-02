@@ -35,7 +35,8 @@ typedef enum DspFilterType {
 typedef enum DspGraphicMode {
   DSP_GRAPHIC_10_BAND = 0,
   DSP_GRAPHIC_15_BAND = 1,
-  DSP_GRAPHIC_31_BAND = 2
+  DSP_GRAPHIC_31_BAND = 2,
+  DSP_GRAPHIC_6_BAND = 3
 } DspGraphicMode;
 
 typedef struct DspParametricNodeConfig {

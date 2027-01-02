@@ -7,6 +7,7 @@ const List<double> kIso31CenterFrequencies = [
   5000.0, 6300.0, 8000.0, 10000.0, 12500.0, 16000.0, 20000.0,
 ];
 
+const List<int> kGraphic6BandIndices = [5, 9, 14, 19, 23, 28];
 const List<int> kGraphic10BandIndices = [2, 5, 8, 11, 14, 17, 20, 23, 26, 29];
 const List<int> kGraphic15BandIndices = [
   1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29,
@@ -34,6 +35,7 @@ enum DspFilterType {
 }
 
 enum DspGraphicMode {
+  band6(3, '6-Band'),
   band10(0, '10-Band'),
   band15(1, '15-Band'),
   band31(2, '31-Band');
@@ -45,7 +47,7 @@ enum DspGraphicMode {
   static DspGraphicMode fromCode(int code) {
     return DspGraphicMode.values.firstWhere(
       (e) => e.nativeCode == code,
-      orElse: () => DspGraphicMode.band10,
+      orElse: () => DspGraphicMode.band6,
     );
   }
 }
@@ -253,7 +255,7 @@ class DspConfiguration {
     this.inputGainDb = 0.0,
     this.preampDb = 0.0,
     this.graphicEqEnabled = true,
-    this.graphicMode = DspGraphicMode.band10,
+    this.graphicMode = DspGraphicMode.band6,
     this.graphicBandGainsDb = const [
       0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
       0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -302,28 +304,28 @@ class DspConfiguration {
     this.mbMidHighCrossoverHz = 3200.0,
     this.mbStereoLinked = true,
     this.mbLow = const CompressorBandConfig(
-      thresholdDb: -16.0,
-      ratio: 3.0,
-      attackMs: 15.0,
-      releaseMs: 140.0,
+      thresholdDb: -14.0,
+      ratio: 2.2,
+      attackMs: 18.0,
+      releaseMs: 150.0,
     ),
     this.mbMid = const CompressorBandConfig(
-      thresholdDb: -18.0,
-      ratio: 2.5,
-      attackMs: 10.0,
-      releaseMs: 120.0,
+      thresholdDb: -15.0,
+      ratio: 2.0,
+      attackMs: 12.0,
+      releaseMs: 130.0,
     ),
     this.mbHigh = const CompressorBandConfig(
-      thresholdDb: -20.0,
-      ratio: 2.5,
-      attackMs: 6.0,
-      releaseMs: 90.0,
+      thresholdDb: -16.0,
+      ratio: 2.0,
+      attackMs: 8.0,
+      releaseMs: 100.0,
     ),
     this.limiterEnabled = true,
-    this.limiterCeilingDb = -0.3,
-    this.limiterAttackMs = 0.8,
-    this.limiterReleaseMs = 80.0,
-    this.limiterLookaheadMs = 2.5,
+    this.limiterCeilingDb = -1.0,
+    this.limiterAttackMs = 1.0,
+    this.limiterReleaseMs = 95.0,
+    this.limiterLookaheadMs = 3.0,
     this.stereoEnabled = false,
     this.stereoWidth = 1.0,
     this.stereoBalance = 0.0,

@@ -11,6 +11,7 @@ import 'panels/bass_and_dynamics_panels.dart';
 import 'panels/eq_core_panels.dart';
 import 'panels/presets_and_devices_panels.dart';
 import 'panels/spatial_reverb_analyzer_panels.dart';
+import 'widgets/bass_wave_card.dart';
 import 'widgets/dsp_graphs.dart';
 import 'widgets/dsp_studio_widgets.dart';
 import 'widgets/easy_sound_tuner_card.dart';
@@ -365,6 +366,51 @@ class _DspStudioScreenState extends State<DspStudioScreen> {
         EasySoundTunerCard(
           dsp: dsp,
           onSwitchToPro: () => setState(() => _easyMode = false),
+        ),
+        BassWaveCard(dsp: dsp),
+        DspSectionCard(
+          title: '10-Band Clean Equalizer',
+          subtitle: 'Focused 10-band tone shaping paired with BassWave™',
+          enabled: cfg.graphicEqEnabled && !dsp.isGlobalBypass,
+          onToggle: (v) => dsp.updateConfig(
+            cfg.copyWith(
+              globalBypass: false,
+              graphicEqEnabled: v,
+              graphicMode: DspGraphicMode.band10,
+            ),
+          ),
+          trailing: TextButton(
+            onPressed: dsp.resetGraphicEq,
+            child: const Text('Flat'),
+          ),
+          child: HardwareGraphicDeck(
+            bandIndices: kGraphic10BandIndices,
+            gainsDb: cfg.graphicBandGainsDb,
+            filterTypes: cfg.graphicBandFilterTypes,
+            preampDb: cfg.preampDb,
+            enabled: cfg.graphicEqEnabled && !dsp.isGlobalBypass,
+            onPreampChanged: (v) =>
+                dsp.updateConfig(cfg.copyWith(preampDb: v)),
+            onBandChanged: (bandIdx, v) {
+              final next = List<double>.from(cfg.graphicBandGainsDb);
+              next[bandIdx] = v;
+              dsp.updateConfig(
+                cfg.copyWith(
+                  globalBypass: false,
+                  graphicEqEnabled: true,
+                  graphicMode: DspGraphicMode.band10,
+                  graphicBandGainsDb: next,
+                ),
+              );
+            },
+            onFilterTypeChanged: (bandIdx, code) {
+              final nextTypes = List<int>.from(cfg.graphicBandFilterTypes);
+              nextTypes[bandIdx] = code;
+              dsp.updateConfig(
+                cfg.copyWith(graphicBandFilterTypes: nextTypes),
+              );
+            },
+          ),
         ),
         if (globalEq.supported)
           DspSectionCard(

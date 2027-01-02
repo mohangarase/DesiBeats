@@ -234,10 +234,11 @@ void main() {
     // Tap Reset -> inputGainDb and preampDb become 0.0
     final resetBtn = find.byKey(const ValueKey('gain_staging_reset_btn'));
     final panelList = find.ancestor(
-      of: find.text('Active Preset & Gain Staging'),
+      of: find.text('System-Wide Global Equalizer'),
       matching: find.byType(ListView),
     );
-    await tester.drag(panelList, const Offset(0, -220));
+    await tester.dragUntilVisible(resetBtn, panelList, const Offset(0, -180));
+    await tester.ensureVisible(resetBtn);
     await tester.pump();
     await tester.tap(resetBtn);
     await tester.pump();
@@ -812,6 +813,65 @@ void main() {
       storage.loadSettings().funnyEqStyle,
       FunnyEqStyle.madBass.name,
     );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'BassWaveCard toggles dynamic bass engine ON/OFF and scales 0..10 level cleanly',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final storage = LocalStorageService(prefs);
+    final dsp = DspProvider(storage: storage);
+    addTearDown(dsp.dispose);
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider.value(value: dsp),
+          ChangeNotifierProvider(create: (_) => PlayerProvider()),
+        ],
+        child: const MaterialApp(
+          home: DspStudioScreen(),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.byKey(const ValueKey('bass_wave_switch')), findsOneWidget);
+    expect(find.byKey(const ValueKey('bass_wave_dotted_slider')), findsOneWidget);
+
+    // Toggle BassWave ON
+    await tester.tap(find.byKey(const ValueKey('bass_wave_switch')));
+    await tester.pump();
+    expect(dsp.config.bassEnabled, isTrue);
+    expect(dsp.config.multibandEnabled, isFalse);
+    expect(dsp.config.limiterEnabled, isTrue);
+    expect(find.text('7'), findsOneWidget);
+
+    // Tap right end of dotted track -> level 10 Strong
+    final sliderBox = tester.getRect(
+      find.byKey(const ValueKey('bass_wave_dotted_slider')),
+    );
+    await tester.tapAt(Offset(sliderBox.right - 6, sliderBox.center.dy));
+    await tester.pump();
+    expect(dsp.config.subBassDb, closeTo(7.2, 0.05));
+    expect(dsp.config.ultraBassDb, closeTo(5.8, 0.05));
+    expect(dsp.config.preampDb, greaterThan(-2.0)); // Keeps vocals/mids loud
+    expect(find.text('10'), findsOneWidget);
+
+    // Toggle BassWave OFF -> cleanly disables bass & resets subBassDb to 0
+    await tester.tap(find.byKey(const ValueKey('bass_wave_switch')));
+    await tester.pump();
+    expect(dsp.config.bassEnabled, isFalse);
+    expect(dsp.config.subBassDb, 0.0);
     expect(tester.takeException(), isNull);
   });
 }

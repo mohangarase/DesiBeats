@@ -4,6 +4,7 @@ import '../../../core/theme/app_colors.dart';
 import '../../../dsp/models/dsp_models.dart';
 import '../../../dsp/models/dsp_presets.dart';
 import '../../../state/dsp_provider.dart';
+import '../widgets/bass_wave_card.dart';
 import '../widgets/dsp_graphs.dart';
 import '../widgets/dsp_studio_widgets.dart';
 import '../widgets/easy_sound_tuner_card.dart';
@@ -37,10 +38,11 @@ class MainEqualizerPanel extends StatelessWidget {
             parametricNodes: cfg.parametricNodes,
             showParametricNodes: cfg.parametricEqEnabled,
             bypassed: dsp.isGlobalBypass,
-            height: 170,
+            height: 135,
           ),
         ),
         const SizedBox(height: 12),
+        BassWaveCard(dsp: dsp),
         DspSectionCard(
           title: 'System-Wide Global Equalizer',
           subtitle: globalEq.supported
@@ -258,6 +260,50 @@ class MainEqualizerPanel extends StatelessWidget {
                 ),
               ),
             ],
+          ),
+        ),
+        DspSectionCard(
+          title: '10-Band Audiophile Equalizer',
+          subtitle: 'Clean 31 Hz – 16 kHz tone shaping without loudness loss',
+          enabled: cfg.graphicEqEnabled && !dsp.isGlobalBypass,
+          onToggle: (v) => dsp.updateConfig(
+            cfg.copyWith(
+              globalBypass: false,
+              graphicEqEnabled: v,
+              graphicMode: DspGraphicMode.band10,
+            ),
+          ),
+          trailing: TextButton(
+            onPressed: dsp.resetGraphicEq,
+            child: const Text('Flat'),
+          ),
+          child: HardwareGraphicDeck(
+            bandIndices: kGraphic10BandIndices,
+            gainsDb: cfg.graphicBandGainsDb,
+            filterTypes: cfg.graphicBandFilterTypes,
+            preampDb: cfg.preampDb,
+            enabled: cfg.graphicEqEnabled && !dsp.isGlobalBypass,
+            onPreampChanged: (v) =>
+                dsp.updateConfig(cfg.copyWith(preampDb: v)),
+            onBandChanged: (bandIdx, v) {
+              final next = List<double>.from(cfg.graphicBandGainsDb);
+              next[bandIdx] = v;
+              dsp.updateConfig(
+                cfg.copyWith(
+                  globalBypass: false,
+                  graphicEqEnabled: true,
+                  graphicMode: DspGraphicMode.band10,
+                  graphicBandGainsDb: next,
+                ),
+              );
+            },
+            onFilterTypeChanged: (bandIdx, code) {
+              final nextTypes = List<int>.from(cfg.graphicBandFilterTypes);
+              nextTypes[bandIdx] = code;
+              dsp.updateConfig(
+                cfg.copyWith(graphicBandFilterTypes: nextTypes),
+              );
+            },
           ),
         ),
         EasySoundTunerCard(dsp: dsp),

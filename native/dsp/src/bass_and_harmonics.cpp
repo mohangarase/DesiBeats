@@ -53,42 +53,43 @@ void BassAndHarmonicEngine::updateParameters(
   const double rawSumDb = std::max(0.0f, params.subBassDb) +
                           std::max(0.0f, params.ultraBassDb) +
                           std::max(0.0f, params.extraBassDb);
-  const double stackScale = rawSumDb > 14.0 ? (14.0 + (rawSumDb - 14.0) * 0.42) / rawSumDb : 1.0;
+  const double stackScale = rawSumDb > 14.0 ? (14.0 + (rawSumDb - 14.0) * 0.48) / rawSumDb : 1.0;
 
+  // Dynamic BassWave centers: deep 42Hz sub weight + tight 68Hz chest punch + 215Hz mud cleanup
   subShelf_.setTargetCoefficients(
       BiquadFilter::design(
-          DSP_FILTER_LOW_SHELF, sampleRate_, 38.0, 0.707, params.subBassDb * stackScale),
+          DSP_FILTER_LOW_SHELF, sampleRate_, 42.0, 0.707, params.subBassDb * stackScale),
       immediate);
   ultraPeak_.setTargetCoefficients(
       BiquadFilter::design(
-          DSP_FILTER_PEAK, sampleRate_, 60.0, 1.25, params.ultraBassDb * stackScale),
+          DSP_FILTER_PEAK, sampleRate_, 68.0, 1.15, params.ultraBassDb * stackScale),
       immediate);
   extraPeak_.setTargetCoefficients(
       BiquadFilter::design(
-          DSP_FILTER_PEAK, sampleRate_, std::min(95.0, rangeMaxHz * 0.75), 1.15, params.extraBassDb * stackScale),
+          DSP_FILTER_PEAK, sampleRate_, std::min(98.0, rangeMaxHz * 0.74), 1.05, params.extraBassDb * stackScale),
       immediate);
   clarityCut_.setTargetCoefficients(
       BiquadFilter::design(
           DSP_FILTER_PEAK,
           sampleRate_,
-          230.0,
-          1.35,
-          -std::clamp(params.bassClarity, 0.0f, 1.0f) * 5.0),
+          215.0,
+          1.30,
+          -std::clamp(params.bassClarity, 0.0f, 1.0f) * 4.2),
       immediate);
 
   harmonicBandBp_.setTargetCoefficients(
       BiquadFilter::design(
           DSP_FILTER_BAND_PASS,
           sampleRate_,
-          std::clamp(rangeMaxHz * 0.9, 90.0, 280.0),
-          0.9,
+          std::clamp(rangeMaxHz * 0.85, 85.0, 210.0),
+          0.85,
           0.0),
       true);
   dcBlocker_.setTargetCoefficients(
       BiquadFilter::design(DSP_FILTER_HIGH_PASS, sampleRate_, 28.0, 0.707, 0.0),
       true);
   subOctaveLp_.setTargetCoefficients(
-      BiquadFilter::design(DSP_FILTER_LOW_PASS, sampleRate_, 85.0, 0.707, 0.0),
+      BiquadFilter::design(DSP_FILTER_LOW_PASS, sampleRate_, 78.0, 0.707, 0.0),
       true);
 
   punchAmount_ = std::clamp(params.punchBassIntensity, 0.0f, 1.0f);
@@ -113,11 +114,14 @@ void BassAndHarmonicEngine::processSample(float& l, float& r) noexcept {
   }
 
   if (bassEnabled_) {
+    const float dryLowL = lowL;
+    const float dryLowR = lowR;
+
     subShelf_.processSample(lowL, lowR, 0.02f);
     ultraPeak_.processSample(lowL, lowR, 0.02f);
     extraPeak_.processSample(lowL, lowR, 0.02f);
 
-    // Smooth ripple-free bass transient punch (8ms attack / 55ms decay vs 240ms baseline)
+    // Smooth transient kick punch (enhances attack snap without squashing sustain)
     if (punchAmount_ > 0.001f) {
       const float envIn = 0.5f * (std::abs(lowL) + std::abs(lowR));
       const float fastC = envIn > punchEnvFast_ ? punchAttackCoeff_ : punchFastDecayCoeff_;
@@ -125,7 +129,7 @@ void BassAndHarmonicEngine::processSample(float& l, float& r) noexcept {
       const float slowC = envIn > punchEnvSlow_ ? punchFastDecayCoeff_ : punchSlowDecayCoeff_;
       punchEnvSlow_ = flushDenormal(slowC * punchEnvSlow_ + (1.0f - slowC) * envIn);
       const float transient = std::max(0.0f, punchEnvFast_ - punchEnvSlow_);
-      const float targetPunch = 1.0f + std::min(0.75f, transient * 2.8f * punchAmount_);
+      const float targetPunch = 1.0f + std::min(0.65f, transient * 2.5f * punchAmount_);
       punchGainSmooth_ = flushDenormal(0.992f * punchGainSmooth_ + 0.008f * targetPunch);
       lowL *= punchGainSmooth_;
       lowR *= punchGainSmooth_;
@@ -133,46 +137,41 @@ void BassAndHarmonicEngine::processSample(float& l, float& r) noexcept {
       punchGainSmooth_ = 1.0f;
     }
 
-    // Automatic headroom bass compressor (progressively tightens on heavy sub+punch overload)
-    const float effectiveComp = std::max(0.32f, bassCompAmount_);
-    const float peak = std::max(std::abs(lowL), std::abs(lowR));
+    // Dynamic Headroom BassWave leveling: preserves 100% sub & punch up to high peaks,
+    // and smoothly blends only excess boost down near 0 dBFS so vocals & kicks never pump!
+    const float fullInPeak = std::max(std::abs(l), std::abs(r));
+    const float lowOutPeak = std::max(std::abs(lowL), std::abs(lowR));
+    const float peak = std::max(lowOutPeak, fullInPeak * 0.92f);
     const float c = peak > bassCompEnv_ ? bassCompAttackCoeff_ : bassCompReleaseCoeff_;
     bassCompEnv_ = flushDenormal(c * bassCompEnv_ + (1.0f - c) * peak);
-    const float threshold = 0.52f - effectiveComp * 0.24f;
+    const float threshold = 0.78f - bassCompAmount_ * 0.16f;  // 0.62..0.78 (no flat squashing!)
     if (bassCompEnv_ > threshold) {
-      const float over = bassCompEnv_ / threshold;
-      const float slope = bassCompEnv_ > 0.65f
-          ? std::min(0.86f, 0.68f * effectiveComp + (bassCompEnv_ - 0.65f) * 0.45f)
-          : (0.68f * effectiveComp);
-      const float compGain = std::pow(over, -slope);
-      lowL *= compGain;
-      lowR *= compGain;
+      const float excess = std::clamp((bassCompEnv_ - threshold) / (1.05f - threshold), 0.0f, 0.85f);
+      // Morph cleanly back toward unboosted low end instead of ducking below dry level
+      lowL = lowL * (1.0f - excess * 0.55f) + dryLowL * (excess * 0.55f);
+      lowR = lowR * (1.0f - excess * 0.55f) + dryLowR * (excess * 0.55f);
     }
   }
 
-  // Genuine psychoacoustic harmonic bass + sub-harmonic synthesis
+  // Musical psychoacoustic harmonic bass warmth (clear sub perception on phones & earbuds)
   float harmonicL = 0.0f;
   float harmonicR = 0.0f;
   if (harmonicEnabled_ && (harmonicIntensity_ > 0.001f || subHarmonicAmount_ > 0.001f)) {
-    // 1. Even (2nd) + Odd (3rd) harmonic synthesis on fundamental bass
-    const float drive = 1.0f + harmonicSaturation_ * 3.5f;
+    const float drive = 1.0f + harmonicSaturation_ * 2.4f;
     const float dL = std::tanh(lowL * drive);
     const float dR = std::tanh(lowR * drive);
 
-    // 2nd harmonic: x^2 (with DC blocker below), 3rd harmonic: x^3
     float h2L = dL * dL;
     float h2R = dR * dR;
     const float h3L = dL * dL * dL;
     const float h3R = dR * dR * dR;
 
-    float synthL = (h2L * 0.65f + h3L * 0.35f) * harmonicIntensity_ * 0.75f;
-    float synthR = (h2R * 0.65f + h3R * 0.35f) * harmonicIntensity_ * 0.75f;
+    float synthL = (h2L * 0.70f + h3L * 0.30f) * harmonicIntensity_ * 0.48f;
+    float synthR = (h2R * 0.70f + h3R * 0.30f) * harmonicIntensity_ * 0.48f;
 
-    // Remove DC offset produced by quadratic 2nd-harmonic term
     dcBlocker_.processSample(synthL, synthR, 1.0f);
     harmonicBandBp_.processSample(synthL, synthR, 1.0f);
 
-    // 2. Sub-harmonic octave-down synthesizer via zero-crossing flip-flop + envelope follower
     if (subHarmonicAmount_ > 0.001f) {
       const float monoLow = 0.5f * (lowL + lowR);
       if (prevMonoLow_ <= 0.0f && monoLow > 0.0f) {
@@ -181,8 +180,8 @@ void BassAndHarmonicEngine::processSample(float& l, float& r) noexcept {
       }
       prevMonoLow_ = monoLow;
       subEnv_ = flushDenormal(0.992f * subEnv_ + 0.008f * std::abs(monoLow));
-      float subL = subFlipSignL_ * subEnv_ * subHarmonicAmount_ * 0.6f;
-      float subR = subFlipSignR_ * subEnv_ * subHarmonicAmount_ * 0.6f;
+      float subL = subFlipSignL_ * subEnv_ * subHarmonicAmount_ * 0.42f;
+      float subR = subFlipSignR_ * subEnv_ * subHarmonicAmount_ * 0.42f;
       subOctaveLp_.processSample(subL, subR, 1.0f);
       synthL += subL;
       synthR += subR;
@@ -192,9 +191,9 @@ void BassAndHarmonicEngine::processSample(float& l, float& r) noexcept {
     harmonicR = synthR;
   }
 
-  // Transparent distortion protection on low band only above -0.8 dBFS headroom
+  // Transparent soft-knee guard only above 0.92 linear (-0.7 dBFS)
   auto protectClip = [](float x) noexcept {
-    constexpr float kKnee = 0.90f;
+    constexpr float kKnee = 0.92f;
     const float ax = std::abs(x);
     if (ax <= kKnee) return x;
     const float over = std::tanh((ax - kKnee) / (1.0f - kKnee)) * (1.0f - kKnee);

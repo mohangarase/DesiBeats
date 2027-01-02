@@ -75,6 +75,9 @@ class NativeAudioEngine(
 
     private val deviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+            if (nativeHandle != 0L && nativeIsPlaying(nativeHandle)) {
+                nativeRequestStreamRestart(nativeHandle)
+            }
             onRouteUpdated()
         }
 
@@ -259,14 +262,22 @@ class NativeAudioEngine(
         }
     }
 
-    fun play() {
-        if (nativeHandle == 0L) return
-        if (!requestAudioFocus()) return
+    fun play(): Boolean {
+        if (nativeHandle == 0L) return false
+        if (!requestAudioFocus()) {
+            emitStateSnapshot("state")
+            return false
+        }
         completionNotified = false
         pausedByTransientFocus = false
-        nativePlay(nativeHandle)
+        val started = nativePlay(nativeHandle)
+        if (!started) {
+            emitStateSnapshot("state")
+            return false
+        }
         startTicker()
         emitStateSnapshot("state")
+        return true
     }
 
     fun pause() {
@@ -581,7 +592,7 @@ class NativeAudioEngine(
     private external fun nativeDestroy(handle: Long)
     private external fun nativeGetDspHandle(handle: Long): Long
     private external fun nativeOpenFd(handle: Long, fd: Int, lengthBytes: Long, autoPlay: Boolean): Boolean
-    private external fun nativePlay(handle: Long)
+    private external fun nativePlay(handle: Long): Boolean
     private external fun nativePause(handle: Long)
     private external fun nativeSeekTo(handle: Long, positionMs: Long)
     private external fun nativeStop(handle: Long)

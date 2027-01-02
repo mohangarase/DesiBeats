@@ -53,6 +53,8 @@ constexpr aaudio_direction_t kAAudioDirectionOutput = 0;
 constexpr aaudio_sharing_mode_t kAAudioSharingModeShared = 1;
 constexpr aaudio_performance_mode_t kAAudioPerfLowLatency = 12;
 constexpr aaudio_data_callback_result_t kAAudioCallbackContinue = 0;
+constexpr int32_t kAAudioStateStarting = 3;
+constexpr int32_t kAAudioStateStarted = 4;
 
 using PFN_AAudioDataCallback = aaudio_data_callback_result_t (*)(
     AAudioStream* stream,
@@ -86,6 +88,7 @@ struct AAudioApi {
   int32_t (*streamGetBufferSizeInFrames)(AAudioStream*) = nullptr;
   aaudio_result_t (*streamSetBufferSizeInFrames)(AAudioStream*, int32_t) = nullptr;
   int32_t (*streamGetXRunCount)(AAudioStream*) = nullptr;
+  int32_t (*streamGetState)(AAudioStream*) = nullptr;
 
   bool load() {
     if (lib) return true;
@@ -115,6 +118,8 @@ struct AAudioApi {
     LOAD_SYM(streamGetBufferSizeInFrames, "AAudioStream_getBufferSizeInFrames");
     LOAD_SYM(streamSetBufferSizeInFrames, "AAudioStream_setBufferSizeInFrames");
     LOAD_SYM(streamGetXRunCount, "AAudioStream_getXRunCount");
+    streamGetState = reinterpret_cast<decltype(streamGetState)>(
+        dlsym(lib, "AAudioStream_getState"));
 #undef LOAD_SYM
     return true;
   }
@@ -309,12 +314,34 @@ class AndroidAudioPipeline {
     return gaplessAdvancedCount_.load(std::memory_order_acquire);
   }
 
-  void play() {
+  bool play() {
+    bool hasSource = hasActiveSource_.load(std::memory_order_acquire);
+    if (!hasSource) {
+      std::lock_guard<std::mutex> lock(cmdMutex_);
+      hasSource = cmdLoad_;
+    }
+    if (!receiverMode_.load(std::memory_order_acquire) && !hasSource) {
+      return false;
+    }
+
+    if (aaudioLoaded_) {
+      const bool streamMissing = (stream_ == nullptr);
+      const bool streamDead = !streamMissing && aaudio_.streamGetState &&
+          (aaudio_.streamGetState(stream_) != kAAudioStateStarted &&
+           aaudio_.streamGetState(stream_) != kAAudioStateStarting);
+      if (streamMissing || streamDead) {
+        requestStreamRestart();
+      }
+    }
+
     if (completed_.load(std::memory_order_acquire)) {
       seekTo(0);
+    } else {
+      decoderEof_.store(false, std::memory_order_release);
     }
     playing_.store(true, std::memory_order_release);
     cmdCv_.notify_all();
+    return true;
   }
 
   void pause() {
@@ -323,6 +350,8 @@ class AndroidAudioPipeline {
 
   void seekTo(int64_t positionMs) {
     const int64_t clamped = std::max<int64_t>(0, positionMs);
+    decoderEof_.store(false, std::memory_order_release);
+    completed_.store(false, std::memory_order_release);
     seekBaseUs_.store(clamped * 1000LL, std::memory_order_release);
     framesPlayedSinceSeek_.store(0, std::memory_order_release);
     hostDelayClearRequested_.store(true, std::memory_order_release);
@@ -330,7 +359,6 @@ class AndroidAudioPipeline {
       std::lock_guard<std::mutex> lock(cmdMutex_);
       cmdSeekMs_ = clamped;
     }
-    completed_.store(false, std::memory_order_release);
     cmdCv_.notify_all();
   }
 
@@ -1272,6 +1300,7 @@ class AndroidAudioPipeline {
       }
       inputEos = false;
       outputEos = false;
+      hasActiveSource_.store(false, std::memory_order_release);
       decoderEof_.store(false, std::memory_order_release);
       if (clearAudioBuffers) {
         ringBuffer_.clear();
@@ -1468,6 +1497,7 @@ class AndroidAudioPipeline {
           seekBaseUs_.store(0, std::memory_order_release);
           framesPlayedSinceSeek_.store(0, std::memory_order_release);
         }
+        hasActiveSource_.store(true, std::memory_order_release);
         completed_.store(false, std::memory_order_release);
         playing_.store(autoPlay, std::memory_order_release);
       }
@@ -1644,6 +1674,7 @@ class AndroidAudioPipeline {
   std::atomic<bool> completed_{false};
   std::atomic<bool> decoderEof_{false};
   std::atomic<bool> shuttingDown_{false};
+  std::atomic<bool> hasActiveSource_{false};
   std::atomic<bool> streamRestartRequested_{false};
   std::atomic<bool> receiverMode_{false};
   std::atomic<bool> decoderIdle_{true};
@@ -1762,12 +1793,13 @@ Java_com_velour_music_velour_1music_NativeAudioEngine_nativeOpenFd(
   return pipeline->openFd(fd, lengthBytes, autoPlay == JNI_TRUE) ? JNI_TRUE : JNI_FALSE;
 }
 
-JNIEXPORT void JNICALL
+JNIEXPORT jboolean JNICALL
 Java_com_velour_music_velour_1music_NativeAudioEngine_nativePlay(
     JNIEnv* /*env*/,
     jobject /*thiz*/,
     jlong handle) {
-  if (auto* p = reinterpret_cast<AndroidAudioPipeline*>(handle)) p->play();
+  auto* p = reinterpret_cast<AndroidAudioPipeline*>(handle);
+  return (p && p->play()) ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT void JNICALL

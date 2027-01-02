@@ -913,9 +913,10 @@ class PlayerProvider extends ChangeNotifier {
 
   Future<void> togglePlayPause() async {
     if (isSyncPlaybackLocked || !hasTrack) return;
+    final resumePos = _position >= duration ? Duration.zero : _position;
     if (!_isPlaying && !_currentTrackSourcePrepared) {
       await _loadAndPlayCurrent(
-        initialPosition: _position,
+        initialPosition: resumePos,
         hostSyncType: SyncPlaybackCommandType.resume,
       );
       return;
@@ -926,7 +927,17 @@ class PlayerProvider extends ChangeNotifier {
         _isPlaying = false;
         _emitHostSyncEvent(SyncPlaybackCommandType.pause);
       } else {
-        await _nativeService.play();
+        final resumed = await _nativeService.play();
+        if (!resumed) {
+          await _loadAndPlayCurrent(
+            initialPosition: resumePos,
+            hostSyncType: SyncPlaybackCommandType.resume,
+          );
+          return;
+        }
+        if (resumePos == Duration.zero && _position >= duration) {
+          _position = Duration.zero;
+        }
         _isPlaying = true;
         _emitHostSyncEvent(SyncPlaybackCommandType.resume);
       }
@@ -1298,6 +1309,7 @@ class PlayerProvider extends ChangeNotifier {
     _fallbackTimer?.cancel();
     _isPlaying = false;
     _isBuffering = false;
+    _currentTrackSourcePrepared = false;
     _position = duration;
     if (!isSyncPlaybackLocked) {
       await _backgroundBridge?.stop();

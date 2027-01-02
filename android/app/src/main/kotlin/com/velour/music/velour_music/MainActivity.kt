@@ -165,8 +165,7 @@ class MainActivity : FlutterActivity() {
                     result.success(engine.openAndPlay(uri, autoPlay))
                 }
                 "play" -> {
-                    engine.play()
-                    result.success(null)
+                    result.success(engine.play())
                 }
                 "pause" -> {
                     engine.pause()

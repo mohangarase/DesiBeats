@@ -7,6 +7,7 @@ import 'package:velour_music/data/repositories/local_auth_repository.dart';
 import 'package:velour_music/data/repositories/local_library_repository.dart';
 import 'package:velour_music/data/services/local_audio_service.dart';
 import 'package:velour_music/data/services/local_storage_service.dart';
+import 'package:velour_music/data/services/native_dsp_player_service.dart';
 import 'package:velour_music/domain/entities/app_settings.dart';
 import 'package:velour_music/domain/entities/audio_sync_models.dart';
 import 'package:velour_music/domain/entities/song.dart';
@@ -376,7 +377,75 @@ void main() {
         player.dispose();
       },
     );
+
+    test(
+      'PlayerProvider reloads track cleanly when native play returns false after stop or completion',
+      () async {
+        TestWidgetsFlutterBinding.ensureInitialized();
+        SharedPreferences.setMockInitialValues({});
+        final prefs = await SharedPreferences.getInstance();
+        final storage = LocalStorageService(prefs);
+        final nativeSvc = _FakeNativeDspPlayerService();
+        final player = PlayerProvider(
+          storage: storage,
+          nativePlayerService: nativeSvc,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+
+        final song = _makeLocalSong(id: 'n_1', title: 'Native Resume Test');
+        await player.playQueue([song], sourceLabel: 'Library');
+        expect(nativeSvc.openCount, 1);
+        expect(player.isPlaying, isTrue);
+
+        // Pause -> native source gets stopped/unloaded -> next togglePlayPause reloads automatically
+        await player.togglePlayPause();
+        expect(player.isPlaying, isFalse);
+
+        nativeSvc.playShouldFail = true;
+        await player.togglePlayPause();
+        expect(nativeSvc.openCount, 2);
+        expect(player.isPlaying, isTrue);
+
+        player.dispose();
+        nativeSvc.dispose();
+      },
+    );
   });
+}
+
+class _FakeNativeDspPlayerService extends NativeDspPlayerService {
+  int openCount = 0;
+  bool playShouldFail = false;
+
+  @override
+  bool get isSupportedPlatform => true;
+
+  @override
+  Future<int?> getDspEngineHandle() async => 12345;
+
+  @override
+  Future<bool> openAndPlay(String uri, {bool autoPlay = true}) async {
+    openCount += 1;
+    return true;
+  }
+
+  @override
+  Future<bool> play() async => !playShouldFail;
+
+  @override
+  Future<void> pause() async {}
+
+  @override
+  Future<void> seekTo(Duration position) async {}
+
+  @override
+  Future<void> setPlaybackSpeed(double speed) async {}
+
+  @override
+  Future<void> setGaplessEnabled(bool enabled) async {}
+
+  @override
+  Future<void> setSleepFadeGain(double gain) async {}
 }
 
 class _FakeReceiverLockObserver implements SyncPlaybackObserver {

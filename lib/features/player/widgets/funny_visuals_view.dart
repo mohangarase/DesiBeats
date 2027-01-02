@@ -453,57 +453,63 @@ class _FunnyVisualsViewState extends State<FunnyVisualsView>
               right: 10,
               child: Row(
                 children: [
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 3,
-                    ),
-                    decoration: BoxDecoration(
-                      color: AppColors.midnightNavy.withValues(alpha: 0.78),
-                      borderRadius: BorderRadius.circular(20),
-                      border: Border.all(
-                        color: isDropping
-                            ? const Color(0xFFFFD400)
-                            : activeLive
-                                ? const Color(0xFF00F0FF).withValues(alpha: 0.7)
-                                : AppColors.chipBorder,
+                  Flexible(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 3,
+                      ),
+                      decoration: BoxDecoration(
+                        color: AppColors.midnightNavy.withValues(alpha: 0.78),
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(
+                          color: isDropping
+                              ? const Color(0xFFFFD400)
+                              : activeLive
+                                  ? const Color(0xFF00F0FF).withValues(alpha: 0.7)
+                                  : AppColors.chipBorder,
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            width: 6.5,
+                            height: 6.5,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: isDropping
+                                  ? const Color(0xFFFF2E88)
+                                  : activeLive
+                                      ? const Color(0xFF39FF88)
+                                      : AppColors.textMuted,
+                            ),
+                          ),
+                          const SizedBox(width: 5),
+                          Flexible(
+                            child: Text(
+                              isDropping
+                                  ? 'BASS DROP!'
+                                  : activeLive
+                                      ? '${_activeRenderScene.label.toUpperCase()} • BEAT'
+                                      : 'TAP FOR GAG',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 9.5,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: 0.6,
+                                color: isDropping
+                                    ? const Color(0xFFFFD400)
+                                    : AppColors.accentSoft,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Container(
-                          width: 6.5,
-                          height: 6.5,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: isDropping
-                                ? const Color(0xFFFF2E88)
-                                : activeLive
-                                    ? const Color(0xFF39FF88)
-                                    : AppColors.textMuted,
-                          ),
-                        ),
-                        const SizedBox(width: 5),
-                        Text(
-                          isDropping
-                              ? 'BASS DROP!'
-                              : activeLive
-                                  ? '${_activeRenderScene.label.toUpperCase()} • BEAT'
-                                  : 'TAP FOR GAG',
-                          style: TextStyle(
-                            fontSize: 9.5,
-                            fontWeight: FontWeight.w800,
-                            letterSpacing: 0.6,
-                            color: isDropping
-                                ? const Color(0xFFFFD400)
-                                : AppColors.accentSoft,
-                          ),
-                        ),
-                      ],
-                    ),
                   ),
-                  const Spacer(),
+                  const SizedBox(width: 6),
                   GestureDetector(
                     key: const ValueKey('funny_surprise_btn'),
                     onTap: _onStageTap,

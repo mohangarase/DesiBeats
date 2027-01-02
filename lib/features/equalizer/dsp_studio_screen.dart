@@ -207,127 +207,115 @@ class _DspStudioScreenState extends State<DspStudioScreen> {
       ),
       body: Column(
         children: [
-          // Easy + Funny EQ toggles + 13-Panel Selector Bar
+          // Horizontally scrollable Easy + Funny EQ + 13-Panel Selector Bar
           SizedBox(
             height: 48,
-            child: Row(
+            child: ListView(
+              key: const ValueKey('dsp_panel_tab_bar'),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+              scrollDirection: Axis.horizontal,
               children: [
-                Padding(
-                  padding: const EdgeInsets.only(left: 12, right: 6),
-                  child: ChoiceChip(
-                    key: const ValueKey('dsp_easy_mode_chip'),
-                    avatar: Icon(
-                      Icons.auto_fix_high_rounded,
-                      size: 15,
-                      color: _easyMode
-                          ? AppColors.textPrimary
-                          : AppColors.accentBright,
-                    ),
-                    label: const Text('Easy'),
-                    selected: _easyMode,
+                ChoiceChip(
+                  key: const ValueKey('dsp_easy_mode_chip'),
+                  avatar: Icon(
+                    Icons.auto_fix_high_rounded,
+                    size: 15,
+                    color: _easyMode
+                        ? AppColors.textPrimary
+                        : AppColors.accentBright,
+                  ),
+                  label: const Text('Easy'),
+                  selected: _easyMode,
+                  onSelected: (_) => setState(() {
+                    _easyMode = !_easyMode;
+                    if (_easyMode) _funnyEqMode = false;
+                  }),
+                  selectedColor: AppColors.steelAccent,
+                  backgroundColor: AppColors.oxfordBlue,
+                  side: BorderSide(
+                    color: _easyMode
+                        ? AppColors.accentBright
+                        : AppColors.chipBorder,
+                  ),
+                  labelStyle: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: _easyMode
+                        ? AppColors.textPrimary
+                        : AppColors.accentSoft,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                ChoiceChip(
+                  key: const ValueKey('dsp_funny_eq_mode_chip'),
+                  avatar: Icon(
+                    Icons.sentiment_very_satisfied_rounded,
+                    size: 15,
+                    color: _funnyEqMode
+                        ? Colors.white
+                        : const Color(0xFFFFD400),
+                  ),
+                  label: const Text('Funny EQ'),
+                  selected: _funnyEqMode,
+                  onSelected: (_) {
+                    final next = !_funnyEqMode;
+                    setState(() {
+                      _funnyEqMode = next;
+                      if (next) _easyMode = false;
+                    });
+                    if (next && _linkFunnyAudioFx) {
+                      _applyFunnyEqSound(_funnyEqStyle, dsp);
+                    }
+                  },
+                  selectedColor: const Color(0xFFFF2E88),
+                  backgroundColor: AppColors.oxfordBlue,
+                  side: BorderSide(
+                    color: _funnyEqMode
+                        ? const Color(0xFFFFD400)
+                        : AppColors.chipBorder,
+                  ),
+                  labelStyle: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: _funnyEqMode
+                        ? Colors.white
+                        : const Color(0xFFFFE57F),
+                  ),
+                ),
+                for (var idx = 0; idx < _panelTitles.length; idx++) ...[
+                  const SizedBox(width: 8),
+                  ChoiceChip(
+                    key: ValueKey('dsp_panel_tab_$idx'),
+                    label: Text('${idx + 1}. ${_panelTitles[idx]}'),
+                    selected:
+                        !_easyMode && !_funnyEqMode && idx == _selectedPanel,
                     onSelected: (_) => setState(() {
-                      _easyMode = !_easyMode;
-                      if (_easyMode) _funnyEqMode = false;
+                      _easyMode = false;
+                      _funnyEqMode = false;
+                      _selectedPanel = idx;
                     }),
                     selectedColor: AppColors.steelAccent,
-                    backgroundColor: AppColors.oxfordBlue,
+                    backgroundColor:
+                        AppColors.oxfordBlue.withValues(alpha: 0.7),
                     side: BorderSide(
-                      color: _easyMode
-                          ? AppColors.accentBright
-                          : AppColors.chipBorder,
-                    ),
-                    labelStyle: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                      color: _easyMode
-                          ? AppColors.textPrimary
-                          : AppColors.accentSoft,
-                    ),
-                  ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.only(right: 6),
-                  child: ChoiceChip(
-                    key: const ValueKey('dsp_funny_eq_mode_chip'),
-                    avatar: Icon(
-                      Icons.sentiment_very_satisfied_rounded,
-                      size: 15,
-                      color: _funnyEqMode
-                          ? Colors.white
-                          : const Color(0xFFFFD400),
-                    ),
-                    label: const Text('Funny EQ'),
-                    selected: _funnyEqMode,
-                    onSelected: (_) {
-                      final next = !_funnyEqMode;
-                      setState(() {
-                        _funnyEqMode = next;
-                        if (next) _easyMode = false;
-                      });
-                      if (next && _linkFunnyAudioFx) {
-                        _applyFunnyEqSound(_funnyEqStyle, dsp);
-                      }
-                    },
-                    selectedColor: const Color(0xFFFF2E88),
-                    backgroundColor: AppColors.oxfordBlue,
-                    side: BorderSide(
-                      color: _funnyEqMode
-                          ? const Color(0xFFFFD400)
-                          : AppColors.chipBorder,
-                    ),
-                    labelStyle: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                      color: _funnyEqMode
-                          ? Colors.white
-                          : const Color(0xFFFFE57F),
-                    ),
-                  ),
-                ),
-                Expanded(
-                  child: ListView.separated(
-                    key: const ValueKey('dsp_panel_tab_bar'),
-                    padding: const EdgeInsets.only(
-                      left: 2,
-                      right: 14,
-                      top: 7,
-                      bottom: 7,
-                    ),
-                    scrollDirection: Axis.horizontal,
-                    itemCount: _panelTitles.length,
-                    separatorBuilder: (_, _) => const SizedBox(width: 8),
-                    itemBuilder: (_, idx) {
-                      final selected =
-                          !_easyMode && !_funnyEqMode && idx == _selectedPanel;
-                      return ChoiceChip(
-                        key: ValueKey('dsp_panel_tab_$idx'),
-                        label: Text('${idx + 1}. ${_panelTitles[idx]}'),
-                        selected: selected,
-                        onSelected: (_) => setState(() {
-                          _easyMode = false;
-                          _funnyEqMode = false;
-                          _selectedPanel = idx;
-                        }),
-                        selectedColor: AppColors.steelAccent,
-                        backgroundColor:
-                            AppColors.oxfordBlue.withValues(alpha: 0.7),
-                        side: BorderSide(
-                          color: selected
+                      color:
+                          (!_easyMode && !_funnyEqMode && idx == _selectedPanel)
                               ? AppColors.accentBright
                               : AppColors.chipBorder,
-                        ),
-                        labelStyle: TextStyle(
-                          fontSize: 12,
-                          fontWeight:
-                              selected ? FontWeight.w700 : FontWeight.w500,
-                          color: selected
+                    ),
+                    labelStyle: TextStyle(
+                      fontSize: 12,
+                      fontWeight:
+                          (!_easyMode && !_funnyEqMode && idx == _selectedPanel)
+                              ? FontWeight.w700
+                              : FontWeight.w500,
+                      color:
+                          (!_easyMode && !_funnyEqMode && idx == _selectedPanel)
                               ? AppColors.textPrimary
                               : AppColors.textSecondary,
-                        ),
-                      );
-                    },
+                    ),
                   ),
-                ),
+                ],
               ],
             ),
           ),

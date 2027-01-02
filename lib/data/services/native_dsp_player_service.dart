@@ -67,11 +67,14 @@ class NativeDspPlayerService {
     }
   }
 
-  Future<void> play() async {
-    if (!isSupportedPlatform) return;
+  Future<bool> play() async {
+    if (!isSupportedPlatform) return false;
     try {
-      await _channel.invokeMethod<void>('play');
-    } catch (_) {}
+      final ok = await _channel.invokeMethod<bool>('play');
+      return ok ?? true;
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<void> pause() async {

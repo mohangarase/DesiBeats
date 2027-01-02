@@ -279,11 +279,15 @@ class DspConfiguration {
     this.bassCrossoverHz = 110.0,
     this.bassRangeMaxHz = 140.0,
     this.bassMonoEnabled = true,
-    this.bassCompressorAmount = 0.35,
+    this.bassCompressorAmount = 0.30,
     this.harmonicBassEnabled = false,
     this.harmonicIntensity = 0.0,
     this.subHarmonicAmount = 0.0,
     this.harmonicSaturation = 0.3,
+    this.adaptiveBassEnabled = true,
+    this.bassTightness = 0.45,
+    this.bassDynamicsEnabled = true,
+    this.bassCharacterId = 'balanced',
     this.vocalEnabled = false,
     this.vocalEnhanceAmount = 0.0,
     this.vocalClarityAmount = 0.0,
@@ -322,10 +326,10 @@ class DspConfiguration {
       releaseMs: 100.0,
     ),
     this.limiterEnabled = true,
-    this.limiterCeilingDb = -1.0,
-    this.limiterAttackMs = 1.0,
-    this.limiterReleaseMs = 95.0,
-    this.limiterLookaheadMs = 3.0,
+    this.limiterCeilingDb = -0.8,
+    this.limiterAttackMs = 0.8,
+    this.limiterReleaseMs = 55.0,
+    this.limiterLookaheadMs = 2.5,
     this.stereoEnabled = false,
     this.stereoWidth = 1.0,
     this.stereoBalance = 0.0,
@@ -413,6 +417,10 @@ class DspConfiguration {
   final double harmonicIntensity;
   final double subHarmonicAmount;
   final double harmonicSaturation;
+  final bool adaptiveBassEnabled;
+  final double bassTightness;
+  final bool bassDynamicsEnabled;
+  final String bassCharacterId;
 
   final bool vocalEnabled;
   final double vocalEnhanceAmount;
@@ -501,6 +509,10 @@ class DspConfiguration {
     double? harmonicIntensity,
     double? subHarmonicAmount,
     double? harmonicSaturation,
+    bool? adaptiveBassEnabled,
+    double? bassTightness,
+    bool? bassDynamicsEnabled,
+    String? bassCharacterId,
     bool? vocalEnabled,
     double? vocalEnhanceAmount,
     double? vocalClarityAmount,
@@ -580,6 +592,10 @@ class DspConfiguration {
       harmonicIntensity: harmonicIntensity ?? this.harmonicIntensity,
       subHarmonicAmount: subHarmonicAmount ?? this.subHarmonicAmount,
       harmonicSaturation: harmonicSaturation ?? this.harmonicSaturation,
+      adaptiveBassEnabled: adaptiveBassEnabled ?? this.adaptiveBassEnabled,
+      bassTightness: bassTightness ?? this.bassTightness,
+      bassDynamicsEnabled: bassDynamicsEnabled ?? this.bassDynamicsEnabled,
+      bassCharacterId: bassCharacterId ?? this.bassCharacterId,
       vocalEnabled: vocalEnabled ?? this.vocalEnabled,
       vocalEnhanceAmount: vocalEnhanceAmount ?? this.vocalEnhanceAmount,
       vocalClarityAmount: vocalClarityAmount ?? this.vocalClarityAmount,
@@ -661,6 +677,10 @@ class DspConfiguration {
         'harmonicIntensity': harmonicIntensity,
         'subHarmonicAmount': subHarmonicAmount,
         'harmonicSaturation': harmonicSaturation,
+        'adaptiveBassEnabled': adaptiveBassEnabled,
+        'bassTightness': bassTightness,
+        'bassDynamicsEnabled': bassDynamicsEnabled,
+        'bassCharacterId': bassCharacterId,
         'vocalEnabled': vocalEnabled,
         'vocalEnhanceAmount': vocalEnhanceAmount,
         'vocalClarityAmount': vocalClarityAmount,
@@ -811,6 +831,14 @@ class DspConfiguration {
       harmonicSaturation:
           (map['harmonicSaturation'] as num?)?.toDouble() ??
               def.harmonicSaturation,
+      adaptiveBassEnabled:
+          map['adaptiveBassEnabled'] as bool? ?? def.adaptiveBassEnabled,
+      bassTightness:
+          (map['bassTightness'] as num?)?.toDouble() ?? def.bassTightness,
+      bassDynamicsEnabled:
+          map['bassDynamicsEnabled'] as bool? ?? def.bassDynamicsEnabled,
+      bassCharacterId:
+          (map['bassCharacterId'] as String?) ?? def.bassCharacterId,
       vocalEnabled: map['vocalEnabled'] as bool? ?? def.vocalEnabled,
       vocalEnhanceAmount:
           (map['vocalEnhanceAmount'] as num?)?.toDouble() ??
@@ -964,4 +992,129 @@ class DspTelemetrySnapshot {
   final List<double> outputSpectrum;
   final int processedFrames;
   final double cpuLoadPercent;
+}
+
+/// 13 curated Adaptive BassWave™ character tunings mapped directly onto C++ DSP controls.
+enum BassWaveCharacter {
+  balanced('balanced', 'Balanced', 0.72, 0.56, 0.30, 0.55, 0.45, 0.65, 115.0, 145.0, true, false, 0.0),
+  deep('deep', 'Deep Bass', 0.85, 0.48, 0.22, 0.45, 0.40, 0.72, 105.0, 135.0, true, false, 0.0),
+  punchy('punchy', 'Punchy', 0.55, 0.72, 0.40, 0.82, 0.68, 0.75, 120.0, 150.0, true, false, 0.0),
+  heavy('heavy', 'Heavy', 0.90, 0.68, 0.42, 0.68, 0.38, 0.75, 120.0, 155.0, true, false, 0.0),
+  tight('tight', 'Tight', 0.52, 0.60, 0.18, 0.65, 0.88, 0.85, 105.0, 130.0, true, false, 0.0),
+  warm('warm', 'Warm', 0.58, 0.45, 0.45, 0.35, 0.28, 0.52, 130.0, 175.0, true, false, 0.0),
+  bollywood('bollywood', 'Bollywood', 0.62, 0.55, 0.34, 0.60, 0.55, 0.78, 115.0, 145.0, true, false, 0.0),
+  punjabiDhol('punjabi_dhol', 'Punjabi Dhol', 0.68, 0.76, 0.46, 0.88, 0.72, 0.82, 125.0, 160.0, true, false, 0.0),
+  dj('dj', 'DJ Bass', 0.78, 0.70, 0.38, 0.78, 0.60, 0.80, 120.0, 150.0, true, false, 0.0),
+  edm('edm', 'EDM', 0.86, 0.65, 0.28, 0.80, 0.70, 0.82, 112.0, 140.0, true, false, 0.0),
+  hipHop('hip_hop', 'Hip-Hop', 0.92, 0.52, 0.26, 0.62, 0.42, 0.76, 108.0, 138.0, true, false, 0.0),
+  lofi('lofi', 'Lo-Fi', 0.48, 0.36, 0.40, 0.25, 0.22, 0.48, 135.0, 180.0, false, true, 0.16),
+  classicalNatural('classical_natural', 'Classical', 0.38, 0.26, 0.20, 0.20, 0.50, 0.65, 95.0, 125.0, false, false, 0.0);
+
+  const BassWaveCharacter(
+    this.id,
+    this.label,
+    this.subScale,
+    this.punchDbScale,
+    this.midBassScale,
+    this.transientPunch,
+    this.tightness,
+    this.clarity,
+    this.crossoverHz,
+    this.rangeMaxHz,
+    this.adaptiveDefault,
+    this.harmonicDefault,
+    this.harmonicMixDefault,
+  );
+
+  final String id;
+  final String label;
+  final double subScale;
+  final double punchDbScale;
+  final double midBassScale;
+  final double transientPunch;
+  final double tightness;
+  final double clarity;
+  final double crossoverHz;
+  final double rangeMaxHz;
+  final bool adaptiveDefault;
+  final bool harmonicDefault;
+  final double harmonicMixDefault;
+
+  static BassWaveCharacter fromId(String? id) {
+    return BassWaveCharacter.values.firstWhere(
+      (c) => c.id == id,
+      orElse: () => BassWaveCharacter.balanced,
+    );
+  }
+
+  DspConfiguration applyToConfig(
+    DspConfiguration cfg, {
+    required int level,
+    required bool enable,
+    bool? overrideAdaptive,
+    bool? overrideDynamics,
+    bool? overrideHarmonic,
+  }) {
+    final safeLevel = level.clamp(0, 10);
+    if (!enable || safeLevel == 0) {
+      return cfg.copyWith(
+        globalBypass: false,
+        bassEnabled: false,
+        bassCharacterId: id,
+        subBassDb: 0.0,
+        ultraBassDb: 0.0,
+        extraBassDb: 0.0,
+        punchBassIntensity: 0.0,
+        harmonicBassEnabled: false,
+        harmonicIntensity: 0.0,
+        subHarmonicAmount: 0.0,
+        preampDb: 0.0,
+        multibandEnabled: false,
+        loudnessEnabled: false,
+        limiterEnabled: true,
+        limiterCeilingDb: -1.0,
+      );
+    }
+
+    final factor = safeLevel / 10.0;
+    final subDb = double.parse((safeLevel * subScale).toStringAsFixed(2));
+    final punchDb = double.parse((safeLevel * punchDbScale).toStringAsFixed(2));
+    final midDb = double.parse((safeLevel * midBassScale).toStringAsFixed(2));
+    final useHarmonic = overrideHarmonic ?? harmonicDefault;
+
+    return cfg.copyWith(
+      globalBypass: false,
+      gainStagingEnabled: true,
+      inputGainDb: 0.0,
+      preampDb: 0.0,
+      bassEnabled: true,
+      bassCharacterId: id,
+      subBassDb: subDb,
+      ultraBassDb: punchDb,
+      extraBassDb: midDb,
+      punchBassIntensity: double.parse(
+        (transientPunch * (0.35 + 0.65 * factor)).clamp(0.0, 0.92).toStringAsFixed(2),
+      ),
+      bassTightness: double.parse(tightness.toStringAsFixed(2)),
+      bassClarity: double.parse(
+        (clarity * (0.75 + 0.25 * factor)).clamp(0.40, 0.95).toStringAsFixed(2),
+      ),
+      bassCrossoverHz: crossoverHz,
+      bassRangeMaxHz: rangeMaxHz,
+      bassMonoEnabled: true,
+      bassCompressorAmount: 0.30,
+      adaptiveBassEnabled: overrideAdaptive ?? adaptiveDefault,
+      bassDynamicsEnabled: overrideDynamics ?? true,
+      harmonicBassEnabled: useHarmonic,
+      harmonicIntensity: useHarmonic
+          ? double.parse((harmonicMixDefault > 0 ? harmonicMixDefault : 0.24 * factor).toStringAsFixed(2))
+          : 0.0,
+      subHarmonicAmount: 0.0,
+      harmonicSaturation: 0.28,
+      multibandEnabled: false,
+      loudnessEnabled: false,
+      limiterEnabled: true,
+      limiterCeilingDb: cfg.limiterCeilingDb > -0.7 ? -0.8 : cfg.limiterCeilingDb,
+    );
+  }
 }

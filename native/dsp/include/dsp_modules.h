@@ -93,10 +93,15 @@ class BassAndHarmonicEngine {
   BiquadFilter ultraPeak_;
   BiquadFilter extraPeak_;
   BiquadFilter clarityCut_;
+  BiquadFilter subBandLp_;
   BiquadFilter harmonicBandBp_;
   BiquadFilter dcBlocker_;
   BiquadFilter subOctaveLp_;
 
+  bool adaptiveBassEnabled_{true};
+  bool bassDynamicsEnabled_{true};
+  bool hasBassBoost_{false};
+  float bassTightness_{0.45f};
   float punchAmount_{0.0f};
   float bassCompAmount_{0.0f};
   float harmonicIntensity_{0.0f};
@@ -109,6 +114,13 @@ class BassAndHarmonicEngine {
   float punchAttackCoeff_{0.99f};
   float punchFastDecayCoeff_{0.999f};
   float punchSlowDecayCoeff_{0.9999f};
+  float adaptiveLowEnv_{0.0f};
+  float adaptiveFullEnv_{0.0f};
+  float adaptiveBassGain_{1.0f};
+  float adaptiveAttackCoeff_{0.999f};
+  float adaptiveReleaseCoeff_{0.9999f};
+  float subBandEnv_{0.0f};
+  float midBandEnv_{0.0f};
   float bassCompEnv_{0.0f};
   float bassHighEnv_{0.0f};
   float bassDynGainSmooth_{1.0f};

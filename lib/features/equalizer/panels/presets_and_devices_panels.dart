@@ -373,6 +373,57 @@ class DeviceProfilesAndCalibrationPanel extends StatelessWidget {
                   );
                 }).toList(),
               ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      key: const ValueKey('save_named_device_profile_btn'),
+                      icon: const Icon(Icons.bookmark_add_outlined, size: 17),
+                      label: Text('Save Profile for "${dsp.connectedDeviceName}"'),
+                      onPressed: () async {
+                        await dsp.saveProfileForConnectedDevice();
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                'Saved custom profile for ${dsp.connectedDeviceName}',
+                              ),
+                            ),
+                          );
+                        }
+                      },
+                    ),
+                  ),
+                ],
+              ),
+              if (dsp.namedDeviceProfiles.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                const Text(
+                  'Saved Device-Specific Profiles',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.accentSoft,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: dsp.namedDeviceProfiles.entries.map((entry) {
+                    final prof = entry.value;
+                    final active = entry.key == dsp.activeConnectedDeviceProfileKey;
+                    return InputChip(
+                      label: Text('${prof.deviceLabel} (${prof.presetId})'),
+                      selected: active,
+                      selectedColor: AppColors.steelAccent,
+                      onPressed: () => dsp.applyNamedDeviceProfile(entry.key),
+                      onDeleted: () => dsp.deleteNamedDeviceProfile(entry.key),
+                    );
+                  }).toList(),
+                ),
+              ],
             ],
           ),
         ),

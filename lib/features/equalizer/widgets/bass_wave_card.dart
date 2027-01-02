@@ -3,12 +3,12 @@ import 'package:flutter/material.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../dsp/models/dsp_models.dart';
 import '../../../state/dsp_provider.dart';
+import 'dsp_studio_widgets.dart';
 
-/// Clean OnePlus BassWave™-inspired Dynamic Bass Control card.
-/// Uses the native C++ Dynamic Headroom BassWave engine (42Hz sub + 68Hz punch +
-/// 215Hz clarity cleanup + light psychoacoustic warmth) without crushing
-/// vocal loudness or squashing kicks.
-class BassWaveCard extends StatelessWidget {
+/// Clean OnePlus BassWave™-inspired Adaptive Bass Engine card.
+/// Keeps the default view super clean (0..10 dial + 1-line Bass Character strip),
+/// while letting audiophiles expand "Fine-Tune" for independent Sub/Punch/Mid/Tightness/Harmonic controls.
+class BassWaveCard extends StatefulWidget {
   const BassWaveCard({
     super.key,
     required this.dsp,
@@ -16,67 +16,35 @@ class BassWaveCard extends StatelessWidget {
 
   final DspProvider dsp;
 
-  /// Maps current C++ bass parameters smoothly back into a clean [0..10] dial.
+  @override
+  State<BassWaveCard> createState() => _BassWaveCardState();
+}
+
+class _BassWaveCardState extends State<BassWaveCard> {
+  bool _showFineTune = false;
+
+  DspProvider get dsp => widget.dsp;
+
+  /// Maps current C++ subBassDb smoothly back into a clean [0..10] dial.
   int _currentLevel(DspConfiguration cfg) {
     if (!cfg.bassEnabled) return 0;
-    final raw = (cfg.subBassDb / 0.72).round().clamp(0, 10);
+    final character = BassWaveCharacter.fromId(cfg.bassCharacterId);
+    final raw = (cfg.subBassDb / character.subScale).round().clamp(0, 10);
     return raw;
   }
 
-  void _applyBassWave(int level, {required bool enable}) {
+  void _applyBassWave(
+    int level, {
+    required bool enable,
+    BassWaveCharacter? character,
+  }) {
     final cfg = dsp.config;
-    final safeLevel = level.clamp(0, 10);
-    if (!enable || safeLevel == 0) {
-      dsp.updateConfig(
-        cfg.copyWith(
-          globalBypass: false,
-          bassEnabled: false,
-          subBassDb: 0.0,
-          ultraBassDb: 0.0,
-          extraBassDb: 0.0,
-          punchBassIntensity: 0.0,
-          harmonicBassEnabled: false,
-          harmonicIntensity: 0.0,
-          subHarmonicAmount: 0.0,
-          preampDb: 0.0,
-          multibandEnabled: false,
-          loudnessEnabled: false,
-          limiterEnabled: true,
-          limiterCeilingDb: -1.0,
-        ),
-      );
-      return;
-    }
-
-    // Balanced negative headroom keeps vocals & instruments full-volume while the
-    // independent low-band headroom controller keeps Bluetooth earbuds clip-free.
-    final safePreampDb = -((safeLevel * 0.18).clamp(0.4, 1.8));
-
+    final charProfile = character ?? BassWaveCharacter.fromId(cfg.bassCharacterId);
     dsp.updateConfig(
-      cfg.copyWith(
-        globalBypass: false,
-        gainStagingEnabled: true,
-        inputGainDb: 0.0,
-        preampDb: double.parse(safePreampDb.toStringAsFixed(2)),
-        bassEnabled: true,
-        subBassDb: double.parse((safeLevel * 0.72).toStringAsFixed(2)),
-        ultraBassDb: double.parse((safeLevel * 0.56).toStringAsFixed(2)),
-        extraBassDb: double.parse((safeLevel * 0.30).toStringAsFixed(2)),
-        punchBassIntensity:
-            double.parse((0.25 + safeLevel * 0.06).clamp(0.0, 0.85).toStringAsFixed(2)),
-        bassClarity:
-            double.parse((0.55 + safeLevel * 0.035).clamp(0.55, 0.90).toStringAsFixed(2)),
-        bassCrossoverHz: 115.0,
-        bassRangeMaxHz: 145.0,
-        bassMonoEnabled: true,
-        bassCompressorAmount: 0.30,
-        harmonicBassEnabled: false,
-        harmonicIntensity: 0.0,
-        subHarmonicAmount: 0.0,
-        multibandEnabled: false,
-        loudnessEnabled: false,
-        limiterEnabled: true,
-        limiterCeilingDb: -1.0,
+      charProfile.applyToConfig(
+        cfg,
+        level: level,
+        enable: enable,
       ),
     );
   }
@@ -86,10 +54,11 @@ class BassWaveCard extends StatelessWidget {
     final cfg = dsp.config;
     final enabled = cfg.bassEnabled && !dsp.isGlobalBypass;
     final level = _currentLevel(cfg);
+    final activeChar = BassWaveCharacter.fromId(cfg.bassCharacterId);
 
     return Container(
       margin: const EdgeInsets.only(bottom: 14),
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
       decoration: BoxDecoration(
         color: AppColors.backgroundDarkGrey,
         borderRadius: BorderRadius.circular(20),
@@ -133,25 +102,33 @@ class BassWaveCard extends StatelessWidget {
                           ),
                         ),
                         const SizedBox(width: 8),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 7,
-                            vertical: 2,
-                          ),
-                          decoration: BoxDecoration(
-                            color: enabled
-                                ? AppColors.steelAccent.withValues(alpha: 0.5)
-                                : AppColors.oxfordBlue,
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          child: Text(
-                            enabled ? 'Earbud Safe' : 'OFF',
-                            style: TextStyle(
-                              fontSize: 10,
-                              fontWeight: FontWeight.w700,
+                        Flexible(
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
                               color: enabled
-                                  ? AppColors.accentBright
-                                  : AppColors.textMuted,
+                                  ? AppColors.steelAccent.withValues(alpha: 0.5)
+                                  : AppColors.oxfordBlue,
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Text(
+                              !enabled
+                                  ? 'OFF'
+                                  : (cfg.adaptiveBassEnabled
+                                      ? 'Adaptive'
+                                      : 'Safe'),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w700,
+                                color: enabled
+                                    ? AppColors.accentBright
+                                    : AppColors.textMuted,
+                              ),
                             ),
                           ),
                         ),
@@ -159,7 +136,7 @@ class BassWaveCard extends StatelessWidget {
                     ),
                     const SizedBox(height: 4),
                     const Text(
-                      'Deep tight bass without drowning vocals or crackling on earbuds.',
+                      'Adaptive sub & kick punch without drowning vocals or crackling earbuds.',
                       style: TextStyle(
                         fontSize: 12.5,
                         height: 1.32,
@@ -185,6 +162,41 @@ class BassWaveCard extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 10),
+          SizedBox(
+            height: 32,
+            child: ListView.separated(
+              key: const ValueKey('bass_wave_character_bar'),
+              scrollDirection: Axis.horizontal,
+              itemCount: BassWaveCharacter.values.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 6),
+              itemBuilder: (_, idx) {
+                final c = BassWaveCharacter.values[idx];
+                final isSelected = c.id == activeChar.id && enabled;
+                return ChoiceChip(
+                  key: ValueKey('bass_char_${c.id}'),
+                  visualDensity: VisualDensity.compact,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  label: Text(c.label),
+                  selected: isSelected,
+                  onSelected: (_) => _applyBassWave(
+                    level == 0 ? 7 : level,
+                    enable: true,
+                    character: c,
+                  ),
+                  selectedColor: AppColors.steelAccent,
+                  backgroundColor: AppColors.oxfordBlue.withValues(alpha: 0.7),
+                  labelStyle: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+                    color: isSelected
+                        ? AppColors.textPrimary
+                        : AppColors.textSecondary,
+                  ),
+                );
+              },
+            ),
+          ),
+          const SizedBox(height: 10),
           Divider(
             height: 1,
             color: AppColors.chipBorder.withValues(alpha: 0.45),
@@ -194,7 +206,9 @@ class BassWaveCard extends StatelessWidget {
             children: [
               Expanded(
                 child: Text(
-                  enabled ? 'Dynamic Sub + Punch' : 'Enable BassWave to tune depth',
+                  enabled
+                      ? '${activeChar.label} • Adaptive Sub + Kick Punch'
+                      : 'Enable BassWave to tune depth',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
@@ -236,6 +250,190 @@ class BassWaveCard extends StatelessWidget {
               ),
             ],
           ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Flexible(
+                child: FilterChip(
+                  key: const ValueKey('bass_wave_adaptive_chip'),
+                  visualDensity: VisualDensity.compact,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  label: const Text(
+                    'Adaptive',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 11.5),
+                  ),
+                  selected: cfg.adaptiveBassEnabled,
+                  onSelected: (v) => dsp.updateConfig(
+                    cfg.copyWith(adaptiveBassEnabled: v),
+                  ),
+                  selectedColor: AppColors.steelAccent.withValues(alpha: 0.7),
+                ),
+              ),
+              const Spacer(),
+              TextButton.icon(
+                key: const ValueKey('bass_wave_finetune_toggle'),
+                style: TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                onPressed: () => setState(() => _showFineTune = !_showFineTune),
+                icon: Icon(
+                  _showFineTune
+                      ? Icons.expand_less_rounded
+                      : Icons.tune_rounded,
+                  size: 15,
+                ),
+                label: Text(
+                  _showFineTune ? 'Hide' : 'Fine-Tune',
+                  style: const TextStyle(fontSize: 12),
+                ),
+              ),
+            ],
+          ),
+          if (_showFineTune) ...[
+            const SizedBox(height: 10),
+            Divider(
+              height: 1,
+              color: AppColors.chipBorder.withValues(alpha: 0.45),
+            ),
+            const SizedBox(height: 8),
+            DspSliderTile(
+              key: const ValueKey('bw_sub_bass_slider'),
+              label: 'Sub-Bass (20–60 Hz)',
+              valueText: '+${cfg.subBassDb.toStringAsFixed(1)} dB',
+              value: cfg.subBassDb.clamp(0.0, 12.0),
+              min: 0.0,
+              max: 12.0,
+              divisions: 24,
+              onChanged: (v) => dsp.updateConfig(
+                cfg.copyWith(globalBypass: false, bassEnabled: true, subBassDb: v),
+              ),
+            ),
+            DspSliderTile(
+              key: const ValueKey('bw_punch_slider'),
+              label: 'Bass Punch (60–120 Hz)',
+              valueText: '+${cfg.ultraBassDb.toStringAsFixed(1)} dB',
+              value: cfg.ultraBassDb.clamp(0.0, 12.0),
+              min: 0.0,
+              max: 12.0,
+              divisions: 24,
+              onChanged: (v) => dsp.updateConfig(
+                cfg.copyWith(
+                  globalBypass: false,
+                  bassEnabled: true,
+                  ultraBassDb: v,
+                  punchBassIntensity: (v / 12.0).clamp(0.0, 0.95),
+                ),
+              ),
+            ),
+            DspSliderTile(
+              key: const ValueKey('bw_mid_bass_slider'),
+              label: 'Mid-Bass Warmth (100–220 Hz)',
+              valueText: '+${cfg.extraBassDb.toStringAsFixed(1)} dB',
+              value: cfg.extraBassDb.clamp(0.0, 10.0),
+              min: 0.0,
+              max: 10.0,
+              divisions: 20,
+              onChanged: (v) => dsp.updateConfig(
+                cfg.copyWith(globalBypass: false, bassEnabled: true, extraBassDb: v),
+              ),
+            ),
+            DspSliderTile(
+              key: const ValueKey('bw_tightness_slider'),
+              label: 'Bass Tightness (Decay Control)',
+              valueText: '${(cfg.bassTightness * 100).round()}%',
+              value: cfg.bassTightness.clamp(0.0, 1.0),
+              min: 0.0,
+              max: 1.0,
+              divisions: 20,
+              onChanged: (v) => dsp.updateConfig(cfg.copyWith(bassTightness: v)),
+            ),
+            DspSliderTile(
+              key: const ValueKey('bw_clarity_slider'),
+              label: 'Bass Clarity (De-Mud)',
+              valueText: '${(cfg.bassClarity * 100).round()}%',
+              value: cfg.bassClarity.clamp(0.0, 1.0),
+              min: 0.0,
+              max: 1.0,
+              divisions: 20,
+              onChanged: (v) => dsp.updateConfig(cfg.copyWith(bassClarity: v)),
+            ),
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                const Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Frequency-Dependent Bass Dynamics',
+                        style: TextStyle(fontSize: 13, color: AppColors.textPrimary),
+                      ),
+                      Text(
+                        'Prevents sub peaks from clipping or ducking vocals',
+                        style: TextStyle(fontSize: 11, color: AppColors.textSecondary),
+                      ),
+                    ],
+                  ),
+                ),
+                Switch(
+                  key: const ValueKey('bw_dynamics_switch'),
+                  value: cfg.bassDynamicsEnabled,
+                  onChanged: (v) =>
+                      dsp.updateConfig(cfg.copyWith(bassDynamicsEnabled: v)),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                const Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Harmonic Bass Texture (2nd/3rd Order)',
+                        style: TextStyle(fontSize: 13, color: AppColors.textPrimary),
+                      ),
+                      Text(
+                        'Optional rich overtones for tiny earbuds (OFF by default)',
+                        style: TextStyle(fontSize: 11, color: AppColors.textSecondary),
+                      ),
+                    ],
+                  ),
+                ),
+                Switch(
+                  key: const ValueKey('bw_harmonic_switch'),
+                  value: cfg.harmonicBassEnabled,
+                  onChanged: (v) => dsp.updateConfig(
+                    cfg.copyWith(
+                      harmonicBassEnabled: v,
+                      harmonicIntensity:
+                          v ? (cfg.harmonicIntensity > 0.05 ? cfg.harmonicIntensity : 0.25) : 0.0,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            if (cfg.harmonicBassEnabled) ...[
+              const SizedBox(height: 6),
+              DspSliderTile(
+                key: const ValueKey('bw_texture_slider'),
+                label: 'Bass Texture / Harmonic Mix',
+                valueText: '${(cfg.harmonicIntensity * 100).round()}%',
+                value: cfg.harmonicIntensity.clamp(0.0, 1.0),
+                min: 0.0,
+                max: 1.0,
+                divisions: 20,
+                onChanged: (v) => dsp.updateConfig(
+                  cfg.copyWith(harmonicBassEnabled: v > 0.01, harmonicIntensity: v),
+                ),
+              ),
+            ],
+          ],
         ],
       ),
     );

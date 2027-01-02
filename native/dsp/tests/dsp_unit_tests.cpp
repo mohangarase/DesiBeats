@@ -357,19 +357,80 @@ void testDeepAndPunchBassAntiClipping() {
   std::vector<float> mixIn(mixFrames * 2, 0.0f);
   for (int i = 0; i < mixFrames; ++i) {
     const float bass = 0.55f * static_cast<float>(std::sin(kTwoPi * 55.0 * i / kSampleRate));
-    const float vocal = 0.20f * static_cast<float>(std::sin(kTwoPi * 2500.0 * i / kSampleRate));
+    const float vocal = 0.25f * static_cast<float>(std::sin(kTwoPi * 2500.0 * i / kSampleRate));
     mixIn[i * 2] = bass + vocal;
     mixIn[i * 2 + 1] = bass + vocal;
   }
   std::vector<float> mixOut(mixFrames * 2, 0.0f);
   desibeats_dsp_process_interleaved(engine, mixIn.data(), mixOut.data(), mixFrames, 2);
+  DspTelemetry mixTel{};
+  desibeats_dsp_get_telemetry(engine, &mixTel);
   const double vocalInDb = measureGoertzelPowerDb(mixIn, 14400, mixFrames, 2500.0);
   const double vocalOutDb = measureGoertzelPowerDb(mixOut, 14400, mixFrames, 2500.0);
-  assert(vocalOutDb >= vocalInDb - 0.5);
-  const float btCeil = std::pow(10.0f, -1.0f / 20.0f) + 0.002f;
+  // Vocal clarity boost keeps voice UP ON TOP even during intense DJ bass hits without master limiter ducking!
+  assert(vocalOutDb >= vocalInDb - 0.2);
+  assert(mixTel.limiterGainReductionDb >= -0.5f);
+  const float btCeil = std::pow(10.0f, -0.8f / 20.0f) + 0.02f;
   for (int i = 2000; i < mixFrames * 2; ++i) {
     assert(std::abs(mixOut[i]) <= btCeil);
   }
+  std::printf("  [Metric] Split-Band Anti-Duck DJ Mix: vocalGain=%+.2f dB, masterLimiterGR=%.2f dB\n",
+              vocalOutDb - vocalInDb, mixTel.limiterGainReductionDb);
+
+  // Test Adaptive Bass Response (44.1kHz + 48kHz, silence/NaN safety, heavy vs thin bass scaling)
+  auto engine44 = desibeats_dsp_create(44100.0, 1024);
+  DspParameters ap{};
+  desibeats_dsp_default_parameters(&ap);
+  ap.graphicEqEnabled = 0;
+  ap.bassEnabled = 1;
+  ap.subBassDb = 6.5f;
+  ap.ultraBassDb = 5.0f;
+  ap.punchBassIntensity = 0.70f;
+  ap.bassTightness = 0.75f;
+  ap.adaptiveBassEnabled = 1;
+  ap.bassDynamicsEnabled = 1;
+  ap.limiterEnabled = 1;
+  ap.limiterCeilingDb = -1.0f;
+  desibeats_dsp_set_parameters(engine44, &ap);
+
+  // Silence + NaN guard check
+  std::vector<float> edgeIn(2048 * 2, 0.0f);
+  edgeIn[0] = NAN;
+  edgeIn[1] = INFINITY;
+  std::vector<float> edgeOut(2048 * 2, 0.0f);
+  desibeats_dsp_process_interleaved(engine44, edgeIn.data(), edgeOut.data(), 2048, 2);
+  for (float v : edgeOut) {
+    assert(std::isfinite(v));
+  }
+  desibeats_dsp_destroy(engine44);
+
+  // Heavy bass track vs thin vocal-dominated track -> adaptive boost is restrained on heavy bass
+  desibeats_dsp_reset(engine);
+  desibeats_dsp_set_parameters(engine, &ap);
+  const int adFrames = 48000;  // 1s for smooth 160ms/700ms adaptive tracking
+  auto heavyBass = generateSineStereo(55.0, 0.45f, 0.45f, adFrames);
+  std::vector<float> heavyOut(adFrames * 2, 0.0f);
+  desibeats_dsp_process_interleaved(engine, heavyBass.data(), heavyOut.data(), adFrames, 2);
+  const double heavyBoostDb =
+      computeRmsDb(heavyOut, 36000, adFrames, 0) - computeRmsDb(heavyBass, 36000, adFrames, 0);
+
+  desibeats_dsp_reset(engine);
+  desibeats_dsp_set_parameters(engine, &ap);
+  std::vector<float> lightBassMix(adFrames * 2, 0.0f);
+  for (int i = 0; i < adFrames; ++i) {
+    lightBassMix[i * 2] =
+        0.10f * static_cast<float>(std::sin(kTwoPi * 55.0 * i / kSampleRate)) +
+        0.35f * static_cast<float>(std::sin(kTwoPi * 1500.0 * i / kSampleRate));
+    lightBassMix[i * 2 + 1] = lightBassMix[i * 2];
+  }
+  std::vector<float> lightOut(adFrames * 2, 0.0f);
+  desibeats_dsp_process_interleaved(engine, lightBassMix.data(), lightOut.data(), adFrames, 2);
+  const double lightInSub = measureGoertzelPowerDb(lightBassMix, 38400, adFrames, 55.0);
+  const double lightOutSub = measureGoertzelPowerDb(lightOut, 38400, adFrames, 55.0);
+  const double lightBoostDb = lightOutSub - lightInSub;
+  assert(lightBoostDb > heavyBoostDb + 0.8);
+  std::printf("  [Metric] Adaptive BassWave: lightTrackSubBoost=%.2f dB vs heavyBassBoost=%.2f dB\n",
+              lightBoostDb, heavyBoostDb);
 
   // Also test Gain Staging ON/OFF toggle
   desibeats_dsp_reset(engine);

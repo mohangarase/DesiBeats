@@ -45,14 +45,17 @@ void DspEngine::defaultParameters(DspParameters& out) noexcept {
   out.extraBassDb = 0.0f;
   out.punchBassIntensity = 0.0f;
   out.bassClarity = 0.35f;
-  out.bassCrossoverHz = 110.0f;
-  out.bassRangeMaxHz = 140.0f;
+  out.bassCrossoverHz = 115.0f;
+  out.bassRangeMaxHz = 145.0f;
   out.bassMonoEnabled = 1;
-  out.bassCompressorAmount = 0.35f;
+  out.bassCompressorAmount = 0.30f;
   out.harmonicBassEnabled = 0;
   out.harmonicIntensity = 0.0f;
   out.subHarmonicAmount = 0.0f;
   out.harmonicSaturation = 0.3f;
+  out.adaptiveBassEnabled = 1;
+  out.bassTightness = 0.45f;
+  out.bassDynamicsEnabled = 1;
 
   out.vocalEnabled = 0;
   out.vocalEnhanceAmount = 0.0f;
@@ -81,10 +84,10 @@ void DspEngine::defaultParameters(DspParameters& out) noexcept {
   out.mbHigh = {-16.0f, 2.0f, 8.0f, 100.0f, 6.0f, 0.0f};
 
   out.limiterEnabled = 1;
-  out.limiterCeilingDb = -1.0f;
-  out.limiterAttackMs = 1.0f;
-  out.limiterReleaseMs = 95.0f;
-  out.limiterLookaheadMs = 3.0f;
+  out.limiterCeilingDb = -0.8f;
+  out.limiterAttackMs = 0.8f;
+  out.limiterReleaseMs = 55.0f;
+  out.limiterLookaheadMs = 2.5f;
 
   out.stereoEnabled = 0;
   out.stereoWidth = 1.0f;

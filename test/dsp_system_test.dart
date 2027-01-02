@@ -240,7 +240,7 @@ void main() {
     expect(dsp.config.multibandEnabled, isFalse);
     expect(dsp.config.loudnessEnabled, isFalse);
     expect(dsp.config.limiterEnabled, isTrue);
-    expect(dsp.config.limiterCeilingDb, lessThanOrEqualTo(-1.0));
+    expect(dsp.config.limiterCeilingDb, lessThanOrEqualTo(-0.8));
 
     // Verify 6-Band Music Equalizer is shown and active
     final eqHeading = find.text('6-Band Music Equalizer');
@@ -754,7 +754,7 @@ void main() {
   });
 
   testWidgets(
-      'BassWaveCard toggles dynamic bass engine ON/OFF and scales 0..10 level cleanly',
+      'BassWaveCard supports Adaptive engine, all 13 Bass Characters, Fine-Tune controls, and named device profiles',
       (tester) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1.0;
@@ -768,6 +768,8 @@ void main() {
     final storage = LocalStorageService(prefs);
     final dsp = DspProvider(storage: storage);
     addTearDown(dsp.dispose);
+
+    expect(BassWaveCharacter.values.length, 13);
 
     await tester.pumpWidget(
       MultiProvider(
@@ -784,16 +786,42 @@ void main() {
 
     expect(find.byKey(const ValueKey('bass_wave_switch')), findsOneWidget);
     expect(find.byKey(const ValueKey('bass_wave_dotted_slider')), findsOneWidget);
+    // Fine-Tune stays collapsed by default to preserve clean UI
+    expect(find.byKey(const ValueKey('bw_tightness_slider')), findsNothing);
 
     // Toggle BassWave ON
     await tester.tap(find.byKey(const ValueKey('bass_wave_switch')));
     await tester.pump();
     expect(dsp.config.bassEnabled, isTrue);
+    expect(dsp.config.adaptiveBassEnabled, isTrue);
+    expect(dsp.config.bassDynamicsEnabled, isTrue);
+    expect(dsp.config.harmonicBassEnabled, isFalse); // OFF by default
     expect(dsp.config.multibandEnabled, isFalse);
     expect(dsp.config.limiterEnabled, isTrue);
     expect(find.text('7'), findsOneWidget);
 
-    // Tap right end of dotted track -> level 10 Strong
+    // Select a Bass Character (Punjabi Dhol)
+    final dholChip = find.byKey(const ValueKey('bass_char_punjabi_dhol'));
+    await tester.dragUntilVisible(
+      dholChip,
+      find.byKey(const ValueKey('bass_wave_character_bar')),
+      const Offset(-140, 0),
+    );
+    await tester.tap(dholChip);
+    await tester.pump();
+    expect(dsp.config.bassCharacterId, 'punjabi_dhol');
+    expect(dsp.config.bassTightness, closeTo(0.72, 0.01));
+
+    // Switch back to Balanced & drag/tap level 10 Strong
+    final balChip = find.byKey(const ValueKey('bass_char_balanced'));
+    await tester.dragUntilVisible(
+      balChip,
+      find.byKey(const ValueKey('bass_wave_character_bar')),
+      const Offset(240, 0),
+    );
+    await tester.tap(balChip);
+    await tester.pump();
+
     final sliderBox = tester.getRect(
       find.byKey(const ValueKey('bass_wave_dotted_slider')),
     );
@@ -801,12 +829,32 @@ void main() {
     await tester.pump();
     expect(dsp.config.subBassDb, closeTo(7.2, 0.05));
     expect(dsp.config.ultraBassDb, closeTo(5.6, 0.05));
-    expect(dsp.config.limiterCeilingDb, lessThanOrEqualTo(-1.0));
-    expect(dsp.config.preampDb, greaterThan(-2.0)); // Keeps vocals/mids loud
+    expect(dsp.config.limiterCeilingDb, lessThanOrEqualTo(-0.8));
+    expect(dsp.config.preampDb, greaterThanOrEqualTo(0.0)); // Zero volume drop on vocals/instruments!
     expect(find.text('10'), findsOneWidget);
 
+    // Expand Fine-Tune drawer & toggle Harmonic Bass Texture
+    await tester.tap(find.byKey(const ValueKey('bass_wave_finetune_toggle')));
+    await tester.pump();
+    expect(find.byKey(const ValueKey('bw_tightness_slider')), findsOneWidget);
+    final harmonicSwitch = find.byKey(const ValueKey('bw_harmonic_switch'));
+    final mainList = find.byKey(const ValueKey('main_sound_studio_list'));
+    await tester.dragUntilVisible(harmonicSwitch, mainList, const Offset(0, -160));
+    await tester.tap(harmonicSwitch);
+    await tester.pump();
+    expect(dsp.config.harmonicBassEnabled, isTrue);
+    expect(find.byKey(const ValueKey('bw_texture_slider')), findsOneWidget);
+
+    // Save & persist named device profile
+    await dsp.saveProfileForConnectedDevice(customName: 'OnePlus Buds Pro');
+    expect(dsp.namedDeviceProfiles.values.first.deviceLabel, 'OnePlus Buds Pro');
+
     // Toggle BassWave OFF -> cleanly disables bass & resets subBassDb to 0
-    await tester.tap(find.byKey(const ValueKey('bass_wave_switch')));
+    final bwSwitch = find.byKey(const ValueKey('bass_wave_switch'));
+    await tester.dragUntilVisible(bwSwitch, mainList, const Offset(0, 220));
+    await tester.ensureVisible(bwSwitch);
+    await tester.pump();
+    await tester.tap(bwSwitch);
     await tester.pump();
     expect(dsp.config.bassEnabled, isFalse);
     expect(dsp.config.subBassDb, 0.0);

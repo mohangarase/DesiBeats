@@ -109,6 +109,12 @@ final class NativeDspParameters extends Struct {
   external double subHarmonicAmount;
   @Float()
   external double harmonicSaturation;
+  @Int32()
+  external int adaptiveBassEnabled;
+  @Float()
+  external double bassTightness;
+  @Int32()
+  external int bassDynamicsEnabled;
 
   @Int32()
   external int vocalEnabled;
@@ -437,6 +443,9 @@ class DspFfiBindings {
     p.harmonicIntensity = config.harmonicIntensity;
     p.subHarmonicAmount = config.subHarmonicAmount;
     p.harmonicSaturation = config.harmonicSaturation;
+    p.adaptiveBassEnabled = config.adaptiveBassEnabled ? 1 : 0;
+    p.bassTightness = config.bassTightness;
+    p.bassDynamicsEnabled = config.bassDynamicsEnabled ? 1 : 0;
 
     p.vocalEnabled = config.vocalEnabled ? 1 : 0;
     p.vocalEnhanceAmount = config.vocalEnhanceAmount;

@@ -98,6 +98,9 @@ typedef struct DspParameters {
   float harmonicIntensity;
   float subHarmonicAmount;
   float harmonicSaturation;
+  int32_t adaptiveBassEnabled;
+  float bassTightness;
+  int32_t bassDynamicsEnabled;
 
   // 2.5 Vocal, Treble, Exciter & Loudness
   int32_t vocalEnabled;

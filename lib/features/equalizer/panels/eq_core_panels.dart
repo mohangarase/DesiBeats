@@ -41,7 +41,7 @@ class MainEqualizerPanel extends StatelessWidget {
         multibandEnabled: false,
         loudnessEnabled: false,
         limiterEnabled: true,
-        limiterCeilingDb: cfg.limiterCeilingDb > -0.8 ? -1.0 : cfg.limiterCeilingDb,
+        limiterCeilingDb: cfg.limiterCeilingDb > -0.7 ? -0.8 : cfg.limiterCeilingDb,
       ),
     );
   }
@@ -212,24 +212,17 @@ class MainEqualizerPanel extends StatelessWidget {
             onBandChanged: (bandIdx, v) {
               final next = List<double>.from(cfg.graphicBandGainsDb);
               next[bandIdx] = v;
-              var maxBoost = 0.0;
-              for (final idx in kGraphic6BandIndices) {
-                if (next[idx] > maxBoost) maxBoost = next[idx];
-              }
-              final bassTrim = cfg.bassEnabled ? 0.8 : 0.0;
-              final autoPreamp =
-                  -((maxBoost * 0.40) + bassTrim).clamp(0.0, 5.5);
               dsp.updateConfig(
                 cfg.copyWith(
                   globalBypass: false,
                   gainStagingEnabled: true,
-                  preampDb: double.parse(autoPreamp.toStringAsFixed(2)),
+                  preampDb: 0.0,
                   graphicEqEnabled: true,
                   graphicMode: DspGraphicMode.band6,
                   graphicBandGainsDb: next,
                   limiterEnabled: true,
                   limiterCeilingDb:
-                      cfg.limiterCeilingDb > -0.8 ? -1.0 : cfg.limiterCeilingDb,
+                      cfg.limiterCeilingDb > -0.7 ? -0.8 : cfg.limiterCeilingDb,
                 ),
               );
             },

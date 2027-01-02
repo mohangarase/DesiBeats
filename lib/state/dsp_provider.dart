@@ -22,10 +22,11 @@ class DspProvider extends ChangeNotifier {
     _initGlobalEqualizer();
   }
 
-  static const String _kConfigKey = 'desibeats_dsp_active_config_v3';
-  static const String _kPresetIdKey = 'desibeats_dsp_active_preset_v3';
+  static const String _kConfigKey = 'desibeats_dsp_active_config_v4';
+  static const String _kPresetIdKey = 'desibeats_dsp_active_preset_v4';
   static const String _kCustomPresetsKey = 'desibeats_dsp_custom_presets_v1';
-  static const String _kDeviceProfilesKey = 'desibeats_dsp_device_profiles_v3';
+  static const String _kDeviceProfilesKey = 'desibeats_dsp_device_profiles_v4';
+  static const String _kNamedDeviceProfilesKey = 'desibeats_dsp_named_devices_v2';
   static const String _kAutoSwitchDeviceKey = 'desibeats_dsp_auto_device_v1';
   static const String _kCustomCalibrationsKey = 'desibeats_dsp_custom_cals_v1';
   static const String _kActiveCalIdKey = 'desibeats_dsp_active_cal_id_v1';
@@ -62,6 +63,16 @@ class DspProvider extends ChangeNotifier {
   AudioEngineDiagnostics _diagnostics = const AudioEngineDiagnostics();
 
   final Map<AudioDeviceRouteType, AudioDeviceProfile> _deviceProfiles = {};
+  final Map<String, AudioDeviceProfile> _namedDeviceProfiles = {};
+
+  Map<String, AudioDeviceProfile> get namedDeviceProfiles =>
+      Map.unmodifiable(_namedDeviceProfiles);
+
+  String? get activeConnectedDeviceProfileKey {
+    final trimmed = _connectedDeviceName.trim();
+    if (trimmed.isEmpty) return null;
+    return '${_connectedRoute.id}::${trimmed.toLowerCase()}';
+  }
 
   DspTelemetrySnapshot _telemetry = const DspTelemetrySnapshot();
   final ValueNotifier<DspTelemetrySnapshot> telemetryNotifier =
@@ -220,6 +231,19 @@ class DspProvider extends ChangeNotifier {
             final prof = AudioDeviceProfile.fromMap(
                 entry.value as Map<String, dynamic>);
             _deviceProfiles[prof.routeType] = prof;
+          }
+        }
+      } catch (_) {}
+    }
+
+    final rawNamed = _storage.getString(_kNamedDeviceProfilesKey);
+    if (rawNamed != null && rawNamed.isNotEmpty) {
+      try {
+        final map = jsonDecode(rawNamed) as Map<String, dynamic>;
+        for (final entry in map.entries) {
+          if (entry.value is Map<String, dynamic>) {
+            _namedDeviceProfiles[entry.key] = AudioDeviceProfile.fromMap(
+                entry.value as Map<String, dynamic>);
           }
         }
       } catch (_) {}
@@ -384,6 +408,11 @@ class DspProvider extends ChangeNotifier {
         entry.key.id: entry.value.toMap(),
     };
     await _storage.setString(_kDeviceProfilesKey, jsonEncode(profileMap));
+    final namedMap = <String, dynamic>{
+      for (final entry in _namedDeviceProfiles.entries)
+        entry.key: entry.value.toMap(),
+    };
+    await _storage.setString(_kNamedDeviceProfilesKey, jsonEncode(namedMap));
   }
 
   void updateConfig(
@@ -400,6 +429,14 @@ class DspProvider extends ChangeNotifier {
           config: _config,
           calibrationProfileId: _activeCalibrationId,
         );
+    final activeKey = activeConnectedDeviceProfileKey;
+    if (activeKey != null && _namedDeviceProfiles.containsKey(activeKey)) {
+      _namedDeviceProfiles[activeKey] = _namedDeviceProfiles[activeKey]!.copyWith(
+        presetId: _activePresetId,
+        config: _config,
+        calibrationProfileId: _activeCalibrationId,
+      );
+    }
     _pushConfigToNative();
     notifyListeners();
     _schedulePersistState();
@@ -621,7 +658,11 @@ class DspProvider extends ChangeNotifier {
     AudioDeviceRouteType route, {
     required bool persist,
   }) {
-    final prof = profileForRoute(route);
+    final namedKey =
+        (route == _connectedRoute) ? activeConnectedDeviceProfileKey : null;
+    final prof = (namedKey != null && _namedDeviceProfiles.containsKey(namedKey))
+        ? _namedDeviceProfiles[namedKey]!
+        : profileForRoute(route);
     _config = prof.config;
     _activePresetId = prof.presetId;
     _activeCalibrationId = prof.calibrationProfileId;
@@ -630,6 +671,39 @@ class DspProvider extends ChangeNotifier {
     if (persist) {
       unawaited(_persistState());
     }
+  }
+
+  Future<void> saveProfileForConnectedDevice({String? customName}) async {
+    final label = (customName ?? _connectedDeviceName).trim();
+    if (label.isEmpty) return;
+    final key = '${_connectedRoute.id}::${label.toLowerCase()}';
+    _namedDeviceProfiles[key] = AudioDeviceProfile(
+      routeType: _connectedRoute,
+      deviceLabel: label,
+      presetId: _activePresetId,
+      config: _config,
+      calibrationProfileId: _activeCalibrationId,
+    );
+    notifyListeners();
+    await _persistState();
+  }
+
+  void applyNamedDeviceProfile(String key) {
+    final prof = _namedDeviceProfiles[key];
+    if (prof == null) return;
+    _selectedProfileRoute = prof.routeType;
+    _config = prof.config;
+    _activePresetId = prof.presetId;
+    _activeCalibrationId = prof.calibrationProfileId;
+    _pushConfigToNative(immediateGlobalEq: true);
+    notifyListeners();
+    unawaited(_persistState());
+  }
+
+  Future<void> deleteNamedDeviceProfile(String key) async {
+    if (_namedDeviceProfiles.remove(key) == null) return;
+    notifyListeners();
+    await _persistState();
   }
 
   Future<void> refreshDiagnostics() async {

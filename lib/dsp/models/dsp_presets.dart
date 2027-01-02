@@ -193,7 +193,7 @@ final List<DspPreset> kBuiltInDspPresets = [
     description: 'Deep BassWave sub + tight kick without vocal ducking or earbud clip',
     isBuiltIn: true,
     config: DspConfiguration(
-      preampDb: -1.8,
+      preampDb: 0.0,
       graphicEqEnabled: true,
       graphicMode: DspGraphicMode.band6,
       graphicBandGainsDb: _expand6To31([1.5, -0.5, 0.0, 1.8, 2.0, 2.0]),
@@ -216,7 +216,7 @@ final List<DspPreset> kBuiltInDspPresets = [
       highFreqDetail: 0.22,
       multibandEnabled: false,
       limiterEnabled: true,
-      limiterCeilingDb: -1.0,
+      limiterCeilingDb: -0.8,
     ),
   ),
   DspPreset(
@@ -226,7 +226,7 @@ final List<DspPreset> kBuiltInDspPresets = [
     description: 'Punchy low-end boost with crisp vocals for earbuds & speakers',
     isBuiltIn: true,
     config: DspConfiguration(
-      preampDb: -1.5,
+      preampDb: 0.0,
       graphicEqEnabled: true,
       graphicMode: DspGraphicMode.band6,
       graphicBandGainsDb: _expand6To31([1.2, -0.4, 0.0, 1.6, 2.0, 1.8]),
@@ -246,7 +246,7 @@ final List<DspPreset> kBuiltInDspPresets = [
       trebleEnhanceDb: 1.5,
       multibandEnabled: false,
       limiterEnabled: true,
-      limiterCeilingDb: -1.0,
+      limiterCeilingDb: -0.8,
     ),
   ),
   DspPreset(
@@ -256,7 +256,7 @@ final List<DspPreset> kBuiltInDspPresets = [
     description: 'Clean sub-bass extension with natural vocals and instruments',
     isBuiltIn: true,
     config: DspConfiguration(
-      preampDb: -1.4,
+      preampDb: 0.0,
       graphicEqEnabled: true,
       graphicMode: DspGraphicMode.band6,
       graphicBandGainsDb: _expand6To31([1.4, -0.3, 0.0, 1.5, 1.8, 1.5]),
@@ -276,7 +276,7 @@ final List<DspPreset> kBuiltInDspPresets = [
       trebleEnhanceDb: 1.5,
       multibandEnabled: false,
       limiterEnabled: true,
-      limiterCeilingDb: -1.0,
+      limiterCeilingDb: -0.8,
     ),
   ),
   DspPreset(
@@ -286,7 +286,7 @@ final List<DspPreset> kBuiltInDspPresets = [
     description: 'Tight dhol/kick punch, crisp vocals & wide stereo without clipping',
     isBuiltIn: true,
     config: DspConfiguration(
-      preampDb: -1.8,
+      preampDb: 0.0,
       graphicEqEnabled: true,
       graphicMode: DspGraphicMode.band6,
       graphicBandGainsDb: _expand6To31([1.5, 0.5, 0.5, 2.2, 2.8, 2.5]),
@@ -309,7 +309,7 @@ final List<DspPreset> kBuiltInDspPresets = [
       stereoEnabled: true,
       stereoWidth: 1.16,
       limiterEnabled: true,
-      limiterCeilingDb: -1.0,
+      limiterCeilingDb: -0.8,
     ),
   ),
   DspPreset(
@@ -319,7 +319,7 @@ final List<DspPreset> kBuiltInDspPresets = [
     description: 'Crystal clear vocals, crisp tabla/strings & warm balanced bass',
     isBuiltIn: true,
     config: DspConfiguration(
-      preampDb: -1.5,
+      preampDb: 0.0,
       graphicEqEnabled: true,
       graphicMode: DspGraphicMode.band6,
       graphicBandGainsDb: _expand6To31([1.2, 0.0, 1.0, 2.5, 2.2, 2.0]),
@@ -338,7 +338,7 @@ final List<DspPreset> kBuiltInDspPresets = [
       stereoWidth: 1.12,
       reverbEnabled: false,
       limiterEnabled: true,
-      limiterCeilingDb: -1.0,
+      limiterCeilingDb: -0.8,
     ),
   ),
   DspPreset(
@@ -348,7 +348,7 @@ final List<DspPreset> kBuiltInDspPresets = [
     description: 'Clean festival sub drop, punchy kicks & airy synths',
     isBuiltIn: true,
     config: DspConfiguration(
-      preampDb: -2.0,
+      preampDb: 0.0,
       graphicEqEnabled: true,
       graphicMode: DspGraphicMode.band6,
       graphicBandGainsDb: _expand6To31([2.2, 0.0, -0.5, 2.0, 2.8, 3.2]),
@@ -366,7 +366,7 @@ final List<DspPreset> kBuiltInDspPresets = [
       stereoEnabled: true,
       stereoWidth: 1.18,
       limiterEnabled: true,
-      limiterCeilingDb: -1.0,
+      limiterCeilingDb: -0.8,
     ),
   ),
   DspPreset(
@@ -376,7 +376,7 @@ final List<DspPreset> kBuiltInDspPresets = [
     description: 'Guitar bite, tight kick drum & crisp snare presence',
     isBuiltIn: true,
     config: DspConfiguration(
-      preampDb: -1.4,
+      preampDb: 0.0,
       graphicEqEnabled: true,
       graphicMode: DspGraphicMode.band6,
       graphicBandGainsDb: _expand6To31([2.0, 0.5, -0.5, 2.4, 3.0, 2.2]),
@@ -391,7 +391,7 @@ final List<DspPreset> kBuiltInDspPresets = [
       trebleEnhanceDb: 1.8,
       exciterEnabled: false,
       limiterEnabled: true,
-      limiterCeilingDb: -1.0,
+      limiterCeilingDb: -0.8,
     ),
   ),
   DspPreset(
@@ -401,7 +401,7 @@ final List<DspPreset> kBuiltInDspPresets = [
     description: 'Clear front vocals, tight punch & polished top end',
     isBuiltIn: true,
     config: DspConfiguration(
-      preampDb: -1.2,
+      preampDb: 0.0,
       graphicEqEnabled: true,
       graphicMode: DspGraphicMode.band6,
       graphicBandGainsDb: _expand6To31([1.8, 0.2, 0.8, 2.2, 2.0, 2.2]),
@@ -417,7 +417,7 @@ final List<DspPreset> kBuiltInDspPresets = [
       trebleEnhanceDb: 1.8,
       loudnessEnabled: false,
       limiterEnabled: true,
-      limiterCeilingDb: -1.0,
+      limiterCeilingDb: -0.8,
     ),
   ),
   DspPreset(
@@ -427,7 +427,7 @@ final List<DspPreset> kBuiltInDspPresets = [
     description: 'Clean 808 sub sustain, crisp rap vocals & tight punch',
     isBuiltIn: true,
     config: DspConfiguration(
-      preampDb: -2.0,
+      preampDb: 0.0,
       graphicEqEnabled: true,
       graphicMode: DspGraphicMode.band6,
       graphicBandGainsDb: _expand6To31([2.2, 0.0, 0.0, 2.2, 2.0, 2.0]),
@@ -443,7 +443,7 @@ final List<DspPreset> kBuiltInDspPresets = [
       trebleEnabled: true,
       trebleEnhanceDb: 1.8,
       limiterEnabled: true,
-      limiterCeilingDb: -1.0,
+      limiterCeilingDb: -0.8,
     ),
   ),
   DspPreset(
@@ -453,7 +453,7 @@ final List<DspPreset> kBuiltInDspPresets = [
     description: 'High-impact clean sound-system punch & wide stage',
     isBuiltIn: true,
     config: DspConfiguration(
-      preampDb: -2.0,
+      preampDb: 0.0,
       graphicEqEnabled: true,
       graphicMode: DspGraphicMode.band6,
       graphicBandGainsDb: _expand6To31([2.0, 0.5, 0.5, 2.4, 2.8, 2.5]),
@@ -474,7 +474,7 @@ final List<DspPreset> kBuiltInDspPresets = [
       reverbEnabled: false,
       loudnessEnabled: false,
       limiterEnabled: true,
-      limiterCeilingDb: -1.0,
+      limiterCeilingDb: -0.8,
     ),
   ),
   DspPreset(
@@ -484,7 +484,7 @@ final List<DspPreset> kBuiltInDspPresets = [
     description: 'Crystal vocal clarity, mud trim & silky instrument separation',
     isBuiltIn: true,
     config: DspConfiguration(
-      preampDb: -1.0,
+      preampDb: 0.0,
       graphicEqEnabled: true,
       graphicMode: DspGraphicMode.band6,
       graphicBandGainsDb: _expand6To31([-1.0, -1.2, 1.5, 3.2, 2.6, 1.5]),
@@ -496,7 +496,7 @@ final List<DspPreset> kBuiltInDspPresets = [
       dynamicEqEnabled: false,
       reverbEnabled: false,
       limiterEnabled: true,
-      limiterCeilingDb: -1.0,
+      limiterCeilingDb: -0.8,
     ),
   ),
   DspPreset(
@@ -506,7 +506,7 @@ final List<DspPreset> kBuiltInDspPresets = [
     description: 'Natural guitar & string detail, clear vocal focus',
     isBuiltIn: true,
     config: DspConfiguration(
-      preampDb: -1.0,
+      preampDb: 0.0,
       graphicEqEnabled: true,
       graphicMode: DspGraphicMode.band6,
       graphicBandGainsDb: _expand6To31([1.2, 0.0, 0.8, 2.0, 2.5, 2.2]),
@@ -521,7 +521,7 @@ final List<DspPreset> kBuiltInDspPresets = [
       stereoEnabled: true,
       stereoWidth: 1.08,
       limiterEnabled: true,
-      limiterCeilingDb: -1.0,
+      limiterCeilingDb: -0.8,
     ),
   ),
   DspPreset(
@@ -531,7 +531,7 @@ final List<DspPreset> kBuiltInDspPresets = [
     description: 'Wide orchestral soundstage, natural dynamics & crisp strings',
     isBuiltIn: true,
     config: DspConfiguration(
-      preampDb: -0.8,
+      preampDb: 0.0,
       graphicEqEnabled: true,
       graphicMode: DspGraphicMode.band6,
       graphicBandGainsDb: _expand6To31([1.0, 0.2, 0.5, 1.2, 1.8, 2.4]),
@@ -540,7 +540,7 @@ final List<DspPreset> kBuiltInDspPresets = [
       crossfeedAmount: 0.0,
       reverbEnabled: false,
       limiterEnabled: true,
-      limiterCeilingDb: -1.0,
+      limiterCeilingDb: -0.8,
     ),
   ),
   DspPreset(
@@ -550,7 +550,7 @@ final List<DspPreset> kBuiltInDspPresets = [
     description: 'Upright bass definition, brass clarity & intimate detail',
     isBuiltIn: true,
     config: DspConfiguration(
-      preampDb: -1.0,
+      preampDb: 0.0,
       graphicEqEnabled: true,
       graphicMode: DspGraphicMode.band6,
       graphicBandGainsDb: _expand6To31([1.8, 0.5, 0.8, 1.8, 1.8, 2.0]),
@@ -562,7 +562,7 @@ final List<DspPreset> kBuiltInDspPresets = [
       exciterEnabled: false,
       reverbEnabled: false,
       limiterEnabled: true,
-      limiterCeilingDb: -1.0,
+      limiterCeilingDb: -0.8,
     ),
   ),
   DspPreset(
@@ -575,7 +575,7 @@ final List<DspPreset> kBuiltInDspPresets = [
       graphicEqEnabled: false,
       graphicMode: DspGraphicMode.band6,
       limiterEnabled: true,
-      limiterCeilingDb: -1.0,
+      limiterCeilingDb: -0.8,
     ),
   ),
   DspPreset(
@@ -585,7 +585,7 @@ final List<DspPreset> kBuiltInDspPresets = [
     description: 'Earbud-safe clarity, balanced BassWave punch & natural vocals',
     isBuiltIn: true,
     config: DspConfiguration(
-      preampDb: -1.2,
+      preampDb: 0.0,
       graphicEqEnabled: true,
       graphicMode: DspGraphicMode.band6,
       graphicBandGainsDb: _expand6To31([1.2, -0.5, 0.5, 1.8, 1.8, 1.5]),
@@ -604,7 +604,7 @@ final List<DspPreset> kBuiltInDspPresets = [
       hrtfSpatialEnabled: false,
       headphoneCalibrationEnabled: false,
       limiterEnabled: true,
-      limiterCeilingDb: -1.0,
+      limiterCeilingDb: -0.8,
     ),
   ),
   DspPreset(

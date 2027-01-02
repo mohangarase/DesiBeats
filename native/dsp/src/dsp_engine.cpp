@@ -355,7 +355,8 @@ void DspEngine::computeFrequencyResponse(
   }
 
   // Pre-compute active biquad coefficients once outside the frequency sweep
-  static constexpr int kMaxSurveyFilters = DESIBEATS_GRAPHIC_BANDS + DESIBEATS_PARAMETRIC_NODES + 8;
+  static constexpr int kMaxSurveyFilters =
+      DESIBEATS_GRAPHIC_BANDS + DESIBEATS_PARAMETRIC_NODES + 8 + 10;
   BiquadCoeffs activeCoeffs[kMaxSurveyFilters]{};
   int activeCoeffCount = 0;
 
@@ -403,6 +404,72 @@ void DspEngine::computeFrequencyResponse(
           std::clamp(static_cast<double>(node.frequencyHz), 15.0, sampleRate_ * 0.47),
           std::clamp(static_cast<double>(node.qFactor), 0.1, 20.0),
           std::clamp(static_cast<double>(node.gainDb), -24.0, 24.0));
+    }
+  }
+
+  // Include active BassWave™ + Vocal/Treble Clarity curves so the live EQ graph
+  // and Global Equalizer reflect the true composite tonal response.
+  if (latest.bassEnabled != 0) {
+    const double rawSumDb = std::max(0.0f, latest.subBassDb) +
+                            std::max(0.0f, latest.ultraBassDb) +
+                            std::max(0.0f, latest.extraBassDb);
+    const double stackScale =
+        rawSumDb > 13.0 ? (13.0 + (rawSumDb - 13.0) * 0.42) / rawSumDb : 1.0;
+    const double tightQ = 1.05 + std::clamp(latest.bassTightness, 0.0f, 1.0f) * 0.35;
+    const double rangeMaxHz =
+        std::clamp(static_cast<double>(latest.bassRangeMaxHz), 75.0, 320.0);
+
+    if (std::abs(latest.subBassDb) > 0.01f) {
+      activeCoeffs[activeCoeffCount++] = BiquadFilter::design(
+          DSP_FILTER_LOW_SHELF, sampleRate_, 44.0, 0.707, latest.subBassDb * stackScale);
+    }
+    if (std::abs(latest.ultraBassDb) > 0.01f) {
+      activeCoeffs[activeCoeffCount++] = BiquadFilter::design(
+          DSP_FILTER_PEAK, sampleRate_, 72.0, tightQ, latest.ultraBassDb * stackScale);
+    }
+    if (std::abs(latest.extraBassDb) > 0.01f) {
+      activeCoeffs[activeCoeffCount++] = BiquadFilter::design(
+          DSP_FILTER_PEAK,
+          sampleRate_,
+          std::clamp(rangeMaxHz * 0.86, 100.0, 210.0),
+          tightQ,
+          latest.extraBassDb * stackScale);
+    }
+    const double clarityCutDb = -(std::clamp(latest.bassClarity, 0.0f, 1.0f) * 1.8 +
+                                  std::clamp(latest.bassTightness, 0.0f, 1.0f) * 0.8);
+    if (std::abs(clarityCutDb) > 0.05) {
+      activeCoeffs[activeCoeffCount++] = BiquadFilter::design(
+          DSP_FILTER_PEAK,
+          sampleRate_,
+          215.0,
+          1.35,
+          std::clamp(clarityCutDb, -2.6, 0.0));
+    }
+  }
+
+  if (latest.vocalEnabled != 0) {
+    const double vocalClarity = std::clamp(latest.vocalClarityAmount, 0.0f, 1.0f);
+    const double vocalEnhance = std::clamp(latest.vocalEnhanceAmount, 0.0f, 1.0f);
+    if (vocalClarity > 0.01) {
+      activeCoeffs[activeCoeffCount++] = BiquadFilter::design(
+          DSP_FILTER_PEAK, sampleRate_, 265.0, 1.25, -vocalClarity * 2.0);
+    }
+    if (vocalEnhance > 0.01) {
+      activeCoeffs[activeCoeffCount++] = BiquadFilter::design(
+          DSP_FILTER_PEAK, sampleRate_, 2700.0, 0.80, vocalEnhance * 5.6);
+    }
+  }
+
+  if (latest.trebleEnabled != 0) {
+    const double trebleDb = std::clamp(latest.trebleEnhanceDb, -12.0f, 14.0f);
+    const double detail = std::clamp(latest.highFreqDetail, 0.0f, 1.0f);
+    if (std::abs(trebleDb) > 0.05) {
+      activeCoeffs[activeCoeffCount++] = BiquadFilter::design(
+          DSP_FILTER_HIGH_SHELF, sampleRate_, 9000.0, 0.707, trebleDb);
+    }
+    if (detail > 0.01) {
+      activeCoeffs[activeCoeffCount++] = BiquadFilter::design(
+          DSP_FILTER_PEAK, sampleRate_, 12500.0, 1.15, detail * 4.2);
     }
   }
 

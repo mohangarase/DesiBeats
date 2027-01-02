@@ -126,8 +126,21 @@ void testGraphicEq31BandResponse() {
       computeRmsDb(out1600, 12000, frames, 0) - computeRmsDb(in1600, 12000, frames, 0);
   assert(boost6 > 5.0 && boost6 < 7.0);
 
+  // Verify computeFrequencyResponse includes active BassWave & Vocal Clarity curves
+  p.graphicEqEnabled = 0;
+  p.bassEnabled = 1;
+  p.subBassDb = 5.0f;
+  p.vocalEnabled = 1;
+  p.vocalEnhanceAmount = 0.5f;
+  desibeats_dsp_set_parameters(engine, &p);
+  float bvFreqs[2] = {25.0f, 2700.0f};
+  float bvMags[2] = {0.0f, 0.0f};
+  desibeats_dsp_compute_frequency_response(engine, bvFreqs, bvMags, 2);
+  assert(bvMags[0] > 3.5f && bvMags[1] > 2.0f);
+
   desibeats_dsp_destroy(engine);
-  std::printf("[PASS] 31-Band & 6-Band Graphic EQ (+9dB=%.2f dB, +6dB@1.6k=%.2f dB)\n", boostDb, boost6);
+  std::printf("[PASS] 31-Band & 6-Band Graphic EQ (+9dB=%.2f dB, +6dB@1.6k=%.2f dB, GraphBass=+%.1f dB)\n",
+              boostDb, boost6, bvMags[0]);
 }
 
 void testParametricNotchFilter() {

@@ -73,9 +73,9 @@ class HardwareGraphicDeck extends StatelessWidget {
           children: [
             // Left Preamp Hardware Deck
             SizedBox(
-              width: 88,
+              width: 78,
               child: Padding(
-                padding: const EdgeInsets.fromLTRB(8, 12, 6, 12),
+                padding: const EdgeInsets.fromLTRB(6, 12, 5, 12),
                 child: Column(
                   children: [
                     Container(
@@ -412,7 +412,7 @@ class HardwareFaderBank extends StatelessWidget {
             : constraints.maxWidth;
         final slotWidth = totalWidth / count;
 
-        const topPad = 10.0;
+        const topPad = 20.0;
         const bottomLabelH = 22.0;
         final trackHeight =
             (constraints.maxHeight - topPad - bottomLabelH).clamp(70.0, 280.0);
@@ -465,6 +465,22 @@ class HardwareFaderBank extends StatelessWidget {
                       child: Stack(
                         alignment: Alignment.center,
                         children: [
+                          if (count <= 10)
+                            Positioned(
+                              top: 0,
+                              child: Text(
+                                '${g > 0.05 ? '+' : ''}${g.toStringAsFixed(1)}',
+                                style: TextStyle(
+                                  fontSize: 9.0,
+                                  fontWeight: FontWeight.w700,
+                                  color: !enabled
+                                      ? AppColors.textMuted
+                                      : (g.abs() < 0.05
+                                          ? AppColors.textSecondary
+                                          : AppColors.accentBright),
+                                ),
+                              ),
+                            ),
                           Positioned(
                             top: knobY - 9,
                             child: Container(

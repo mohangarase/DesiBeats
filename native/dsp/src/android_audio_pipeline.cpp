@@ -1210,8 +1210,8 @@ class AndroidAudioPipeline {
       int32_t dstSr,
       std::vector<float>& outChunk,
       double& phase,
-      float& prevL,
-      float& prevR,
+      float histL[2],
+      float histR[2],
       bool& hasPrev) {
     if (inFrames <= 0) return;
     if (srcSr == dstSr) {
@@ -1232,30 +1232,59 @@ class AndroidAudioPipeline {
     }
 
     if (!hasPrev) {
-      prevL = inStereo[0];
-      prevR = inStereo[1];
+      histL[0] = inStereo[0];
+      histR[0] = inStereo[1];
+      histL[1] = inStereo[0];
+      histR[1] = inStereo[1];
       hasPrev = true;
     }
 
     const double step = static_cast<double>(srcSr) / static_cast<double>(dstSr);
     outChunk.clear();
 
-    // Index -1 refers to (prevL, prevR), indices 0..inFrames-1 refer to inStereo
-    while (phase < static_cast<double>(inFrames - 1)) {
-      const int idx0 = static_cast<int>(std::floor(phase));
-      const float frac = static_cast<float>(phase - idx0);
-      const float l0 = idx0 < 0 ? prevL : inStereo[idx0 * 2];
-      const float r0 = idx0 < 0 ? prevR : inStereo[idx0 * 2 + 1];
-      const float l1 = inStereo[(idx0 + 1) * 2];
-      const float r1 = inStereo[(idx0 + 1) * 2 + 1];
-      outChunk.push_back(l0 + (l1 - l0) * frac);
-      outChunk.push_back(r0 + (r1 - r0) * frac);
+    auto sampleL = [&](int idx) noexcept -> float {
+      if (idx == -2) return histL[0];
+      if (idx == -1) return histL[1];
+      const int clamped = std::clamp(idx, 0, inFrames - 1);
+      return inStereo[clamped * 2];
+    };
+    auto sampleR = [&](int idx) noexcept -> float {
+      if (idx == -2) return histR[0];
+      if (idx == -1) return histR[1];
+      const int clamped = std::clamp(idx, 0, inFrames - 1);
+      return inStereo[clamped * 2 + 1];
+    };
+    auto catmull = [](float y0, float y1, float y2, float y3, float t) noexcept {
+      const float t2 = t * t;
+      const float t3 = t2 * t;
+      return 0.5f * ((2.0f * y1) +
+                     (-y0 + y2) * t +
+                     (2.0f * y0 - 5.0f * y1 + 4.0f * y2 - y3) * t2 +
+                     (-y0 + 3.0f * y1 - 3.0f * y2 + y3) * t3);
+    };
+
+    // High-purity 4-point Catmull-Rom cubic interpolation avoids linear aliasing on 44.1k->48k music
+    const double limit = static_cast<double>(inFrames - 2);
+    while (phase < limit) {
+      const int idx1 = static_cast<int>(std::floor(phase));
+      const float t = static_cast<float>(phase - idx1);
+      outChunk.push_back(catmull(sampleL(idx1 - 1), sampleL(idx1), sampleL(idx1 + 1), sampleL(idx1 + 2), t));
+      outChunk.push_back(catmull(sampleR(idx1 - 1), sampleR(idx1), sampleR(idx1 + 1), sampleR(idx1 + 2), t));
       phase += step;
     }
 
     phase -= static_cast<double>(inFrames);
-    prevL = inStereo[(inFrames - 1) * 2];
-    prevR = inStereo[(inFrames - 1) * 2 + 1];
+    if (inFrames >= 2) {
+      histL[0] = inStereo[(inFrames - 2) * 2];
+      histR[0] = inStereo[(inFrames - 2) * 2 + 1];
+      histL[1] = inStereo[(inFrames - 1) * 2];
+      histR[1] = inStereo[(inFrames - 1) * 2 + 1];
+    } else {
+      histL[0] = histL[1];
+      histR[0] = histR[1];
+      histL[1] = inStereo[0];
+      histR[1] = inStereo[1];
+    }
 
     size_t offset = 0;
     while (offset < outChunk.size() && !shuttingDown_.load(std::memory_order_acquire)) {
@@ -1283,8 +1312,8 @@ class AndroidAudioPipeline {
     bool outputEos = false;
 
     double resamplePhase = 0.0;
-    float prevL = 0.0f;
-    float prevR = 0.0f;
+    float histL[2] = {0.0f, 0.0f};
+    float histR[2] = {0.0f, 0.0f};
     bool hasPrev = false;
 
     std::vector<float> stereoScratch;
@@ -1614,8 +1643,8 @@ class AndroidAudioPipeline {
                     std::max(8000, outputSampleRate_.load(std::memory_order_acquire)),
                     resampledScratch,
                     resamplePhase,
-                    prevL,
-                    prevR,
+                    histL,
+                    histR,
                     hasPrev);
               }
             }

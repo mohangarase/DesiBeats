@@ -13,8 +13,8 @@ void BassAndHarmonicEngine::prepare(double sampleRate) noexcept {
   punchSlowDecayCoeff_ = static_cast<float>(std::exp(-1.0 / (0.200 * sampleRate_)));
   adaptiveAttackCoeff_ = static_cast<float>(std::exp(-1.0 / (0.160 * sampleRate_)));
   adaptiveReleaseCoeff_ = static_cast<float>(std::exp(-1.0 / (0.700 * sampleRate_)));
-  bassCompAttackCoeff_ = static_cast<float>(std::exp(-1.0 / (0.002 * sampleRate_)));
-  bassCompReleaseCoeff_ = static_cast<float>(std::exp(-1.0 / (0.045 * sampleRate_)));
+  bassCompAttackCoeff_ = static_cast<float>(std::exp(-1.0 / (0.005 * sampleRate_)));
+  bassCompReleaseCoeff_ = static_cast<float>(std::exp(-1.0 / (0.095 * sampleRate_)));
   reset();
 }
 
@@ -232,12 +232,12 @@ void BassAndHarmonicEngine::processSample(float& l, float& r) noexcept {
     bassHighEnv_ = flushDenormal(cHigh * bassHighEnv_ + (1.0f - cHigh) * highPeak);
 
     if (bassDynamicsEnabled_) {
-      const float effectiveComp = std::max(bassCompAmount_, 0.15f + bassTightness_ * 0.18f);
-      const float mixCeiling = 0.88f - effectiveComp * 0.06f;  // 0.82..0.88 (-1.7 to -1.1 dBFS)
-      const float availLow = std::max(0.32f, mixCeiling - bassHighEnv_ * 0.60f);
-      const float freqLoad = std::max(bassCompEnv_, subBandEnv_ * 0.75f + midBandEnv_ * 0.30f);
+      const float effectiveComp = std::max(bassCompAmount_, 0.12f + bassTightness_ * 0.14f);
+      const float mixCeiling = 0.94f - effectiveComp * 0.05f;  // 0.89..0.94: pure loud punch, zero squashing
+      const float availLow = std::max(0.38f, mixCeiling - bassHighEnv_ * 0.42f);
+      const float freqLoad = std::max(bassCompEnv_, subBandEnv_ * 0.72f + midBandEnv_ * 0.28f);
       const float targetBassGain = freqLoad > availLow
-          ? std::max(0.45f, availLow / freqLoad)
+          ? std::max(0.58f, availLow / freqLoad)
           : 1.0f;
       const float cGain = targetBassGain < bassDynGainSmooth_
           ? bassCompAttackCoeff_
@@ -250,26 +250,7 @@ void BassAndHarmonicEngine::processSample(float& l, float& r) noexcept {
     } else {
       bassDynGainSmooth_ = 1.0f;
     }
-
-    // Split-band anti-ducking guard: trims ONLY low-end instantaneous excess (including
-    // headroom reserve for post-stage Vocal/Treble boost) so (low + high) stays below
-    // master limiter threshold and vocals/instruments NEVER duck!
-    auto shapeLowForVocals = [](float low, float high) noexcept -> float {
-      constexpr float kSplitCeil = 0.86f;
-      const float reservedHigh = std::abs(high) * 1.25f;
-      if (std::abs(low) + reservedHigh <= kSplitCeil) return low;
-      const float maxLowMag = std::max(0.15f, kSplitCeil - reservedHigh);
-      const float ax = std::abs(low);
-      if (ax <= maxLowMag) return low;
-      const float knee = maxLowMag * 0.86f;
-      if (ax <= knee) return low;
-      const float span = maxLowMag - knee;
-      const float over = ax - knee;
-      const float outMag = knee + span * (over / (over + span));
-      return low >= 0.0f ? outMag : -outMag;
-    };
-    lowL = shapeLowForVocals(lowL, highL);
-    lowR = shapeLowForVocals(lowR, highR);
+    // Pure linear envelope scaling only (zero per-sample non-linear waveshaping/intermodulation!).
   } else {
     bassDynGainSmooth_ = 1.0f;
   }

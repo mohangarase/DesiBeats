@@ -286,9 +286,10 @@ void LoudnessAndLimiterModule::processSample(float& l, float& r) noexcept {
   l = delayedL * limiterGain_;
   r = delayedR * limiterGain_;
 
-  // Transparent soft-ceiling safety curve keeps inter-sample peaks safely inside Bluetooth/DAC ceiling without hard-clip crackle
+  // Transparent safety catch strictly at the final 1.5% below ceiling so normal loud
+  // music remains 100% linear while inter-sample spikes never hard-clip.
   auto softCeiling = [ceil = ceilingLin_](float x) noexcept {
-    const float knee = ceil * 0.94f;
+    const float knee = ceil * 0.985f;
     const float ax = std::abs(x);
     if (ax <= knee) return x;
     const float headroom = ceil - knee;

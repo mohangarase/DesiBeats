@@ -60,19 +60,27 @@ class _BassWaveCardState extends State<BassWaveCard> {
       margin: const EdgeInsets.only(bottom: 14),
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
       decoration: BoxDecoration(
-        color: AppColors.backgroundDarkGrey,
-        borderRadius: BorderRadius.circular(20),
+        gradient: const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            AppColors.surfaceElevated,
+            AppColors.oxfordBlue,
+            AppColors.midnightNavy,
+          ],
+        ),
+        borderRadius: BorderRadius.circular(16),
         border: Border.all(
           color: enabled
-              ? AppColors.accentBright.withValues(alpha: 0.65)
+              ? AppColors.steelAccent.withValues(alpha: 0.78)
               : AppColors.chipBorder.withValues(alpha: 0.5),
-          width: 1.2,
+          width: 1.1,
         ),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withValues(alpha: 0.35),
-            blurRadius: 16,
-            offset: const Offset(0, 6),
+            color: Colors.black.withValues(alpha: 0.58),
+            blurRadius: 18,
+            offset: const Offset(0, 8),
           ),
         ],
       ),
@@ -88,16 +96,30 @@ class _BassWaveCardState extends State<BassWaveCard> {
                   children: [
                     Row(
                       children: [
-                        const Flexible(
-                          child: Text(
-                            'BassWave™',
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: AppColors.midnightNavy,
+                            borderRadius: BorderRadius.circular(4),
+                            border: Border.all(
+                              color: enabled
+                                  ? AppColors.accentBright
+                                  : AppColors.chipBorder,
+                              width: 0.9,
+                            ),
+                          ),
+                          child: const Text(
+                            'BASSWAVE™',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                              fontSize: 18,
-                              fontWeight: FontWeight.w700,
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w800,
                               color: AppColors.textPrimary,
-                              letterSpacing: -0.2,
+                              letterSpacing: 0.6,
                             ),
                           ),
                         ),
@@ -111,8 +133,14 @@ class _BassWaveCardState extends State<BassWaveCard> {
                             decoration: BoxDecoration(
                               color: enabled
                                   ? AppColors.steelAccent.withValues(alpha: 0.5)
-                                  : AppColors.oxfordBlue,
-                              borderRadius: BorderRadius.circular(10),
+                                  : AppColors.midnightNavy,
+                              borderRadius: BorderRadius.circular(4),
+                              border: Border.all(
+                                color: enabled
+                                    ? AppColors.accentSoft.withValues(alpha: 0.65)
+                                    : AppColors.chipBorder,
+                                width: 0.7,
+                              ),
                             ),
                             child: Text(
                               !enabled
@@ -452,8 +480,6 @@ class _DottedBassWaveTrack extends StatelessWidget {
   final bool enabled;
   final ValueChanged<int> onChanged;
 
-  static const int _dotCount = 11; // Clean stepped 0..10 dots
-
   void _updateFromLocalX(double dx, double width) {
     if (width <= 0) return;
     final ratio = (dx / width).clamp(0.0, 1.0);
@@ -476,54 +502,168 @@ class _DottedBassWaveTrack extends StatelessWidget {
           onHorizontalDragUpdate: (d) =>
               _updateFromLocalX(d.localPosition.dx, trackW),
           child: Container(
-            height: 36,
-            padding: const EdgeInsets.symmetric(horizontal: 10),
+            height: 38,
             decoration: BoxDecoration(
-              gradient: enabled
-                  ? const LinearGradient(
-                      colors: [AppColors.steelAccent, AppColors.accentBright],
-                    )
-                  : null,
-              color: enabled ? null : AppColors.oxfordBlue,
-              borderRadius: BorderRadius.circular(18),
+              color: AppColors.midnightNavy,
+              borderRadius: BorderRadius.circular(6),
               border: Border.all(
                 color: enabled
-                    ? AppColors.accentBright.withValues(alpha: 0.7)
+                    ? AppColors.steelAccent.withValues(alpha: 0.72)
                     : AppColors.chipBorder,
+                width: 1.0,
               ),
             ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: List.generate(_dotCount, (idx) {
-                final isSelected = idx == level;
-                final isPast = idx < level;
-                return AnimatedContainer(
-                  duration: const Duration(milliseconds: 140),
-                  width: isSelected ? 22 : 7,
-                  height: isSelected ? 22 : 7,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: isSelected
-                        ? Colors.white
-                        : Colors.white.withValues(
-                            alpha: enabled ? (isPast ? 0.85 : 0.45) : 0.25,
-                          ),
-                    boxShadow: isSelected
-                        ? [
-                            BoxShadow(
-                              color: Colors.black.withValues(alpha: 0.3),
-                              blurRadius: 6,
-                              offset: const Offset(0, 2),
-                            ),
-                          ]
-                        : null,
+            child: Stack(
+              alignment: Alignment.centerLeft,
+              children: [
+                // Calibrated hardware graduation ticks (0..10) + recessed black slot
+                Positioned.fill(
+                  child: CustomPaint(
+                    painter: _RealisticHorizontalSlotPainter(
+                      progress: (level / 10.0).clamp(0.0, 1.0),
+                      enabled: enabled,
+                      divisions: 10,
+                    ),
                   ),
-                );
-              }),
+                ),
+                // Sliding 3D beveled rectangular hardware fader cap (NO DOTS)
+                Positioned(
+                  left: 10.0 +
+                      ((trackW - 44.0).clamp(0.0, trackW)) *
+                          (level / 10.0).clamp(0.0, 1.0),
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 120),
+                    width: 24,
+                    height: 26,
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: enabled
+                            ? const [
+                                AppColors.steelAccent,
+                                AppColors.oxfordBlue,
+                                AppColors.midnightNavy,
+                                AppColors.backgroundBlack,
+                              ]
+                            : const [
+                                AppColors.steelBlue,
+                                AppColors.midnightNavy,
+                                AppColors.backgroundBlack,
+                              ],
+                        stops: enabled
+                            ? const [0.0, 0.22, 0.72, 1.0]
+                            : const [0.0, 0.55, 1.0],
+                      ),
+                      borderRadius: BorderRadius.circular(3),
+                      border: Border.all(
+                        color: enabled
+                            ? AppColors.accentSoft.withValues(alpha: 0.85)
+                            : AppColors.chipBorder,
+                        width: 0.9,
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.85),
+                          blurRadius: 6,
+                          offset: const Offset(0, 3),
+                        ),
+                      ],
+                    ),
+                    child: Center(
+                      child: Container(
+                        width: 2.2,
+                        height: 18,
+                        decoration: BoxDecoration(
+                          color: enabled
+                              ? AppColors.textPrimary
+                              : AppColors.textMuted,
+                          borderRadius: BorderRadius.circular(1),
+                          boxShadow: enabled
+                              ? [
+                                  BoxShadow(
+                                    color: AppColors.accentBright
+                                        .withValues(alpha: 0.85),
+                                    blurRadius: 4,
+                                  ),
+                                ]
+                              : null,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
         );
       },
     );
   }
+}
+
+class _RealisticHorizontalSlotPainter extends CustomPainter {
+  const _RealisticHorizontalSlotPainter({
+    required this.progress,
+    required this.enabled,
+    required this.divisions,
+  });
+
+  final double progress;
+  final bool enabled;
+  final int divisions;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const double padX = 22.0;
+    final double slotW = (size.width - padX * 2).clamp(10.0, size.width);
+    final double cy = size.height * 0.5;
+
+    final tickMajor = Paint()
+      ..color = AppColors.accentSoft.withValues(alpha: 0.5)
+      ..strokeWidth = 1.0;
+    final tickMinor = Paint()
+      ..color = AppColors.textSecondary.withValues(alpha: 0.28)
+      ..strokeWidth = 0.7;
+
+    for (int i = 0; i <= divisions; i++) {
+      final double tx = padX + (i / divisions) * slotW;
+      final bool major = i.isEven;
+      final double len = major ? 5.5 : 3.5;
+      final p = major ? tickMajor : tickMinor;
+      canvas.drawLine(Offset(tx, cy - 6.0 - len), Offset(tx, cy - 5.5), p);
+      canvas.drawLine(Offset(tx, cy + 5.5), Offset(tx, cy + 6.0 + len), p);
+    }
+
+    final slotRect = RRect.fromRectAndRadius(
+      Rect.fromLTWH(padX, cy - 3.2, slotW, 6.4),
+      const Radius.circular(2.5),
+    );
+    canvas.drawRRect(slotRect, Paint()..color = AppColors.backgroundBlack);
+    canvas.drawRRect(
+      slotRect,
+      Paint()
+        ..color = AppColors.chipBorder
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 0.8,
+    );
+
+    if (progress > 0.01) {
+      final activeW = (slotW * progress).clamp(2.0, slotW);
+      final fillRect = RRect.fromRectAndRadius(
+        Rect.fromLTWH(padX + 1, cy - 1.6, activeW - 1, 3.2),
+        const Radius.circular(1.5),
+      );
+      canvas.drawRRect(
+        fillRect,
+        Paint()
+          ..color = (enabled ? AppColors.accentBright : AppColors.textMuted)
+              .withValues(alpha: enabled ? 0.85 : 0.35),
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _RealisticHorizontalSlotPainter oldDelegate) =>
+      oldDelegate.progress != progress || oldDelegate.enabled != enabled;
 }

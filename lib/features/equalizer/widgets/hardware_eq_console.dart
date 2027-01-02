@@ -86,21 +86,48 @@ class HardwareGraphicDeck extends StatelessWidget {
                         border: Border.all(color: AppColors.accentBright, width: 1),
                         borderRadius: BorderRadius.circular(3),
                       ),
-                      child: const Column(
+                      child: Column(
                         children: [
-                          Text(
-                            'EQUALIZER',
-                            maxLines: 1,
-                            overflow: TextOverflow.clip,
-                            style: TextStyle(
-                              fontSize: 9.5,
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: 0.9,
-                              color: AppColors.textPrimary,
-                            ),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Container(
+                                width: 6,
+                                height: 6,
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(1.5),
+                                  color: enabled
+                                      ? AppColors.accentBright
+                                      : AppColors.textMuted,
+                                  boxShadow: enabled
+                                      ? [
+                                          BoxShadow(
+                                            color: AppColors.accentBright
+                                                .withValues(alpha: 0.75),
+                                            blurRadius: 5,
+                                          ),
+                                        ]
+                                      : null,
+                                ),
+                              ),
+                              const SizedBox(width: 4),
+                              const Flexible(
+                                child: Text(
+                                  'EQUALIZER',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.clip,
+                                  style: TextStyle(
+                                    fontSize: 9.0,
+                                    fontWeight: FontWeight.w800,
+                                    letterSpacing: 0.8,
+                                    color: AppColors.textPrimary,
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
-                          SizedBox(height: 1),
-                          Text(
+                          const SizedBox(height: 1),
+                          const Text(
                             'Preamp',
                             style: TextStyle(
                               fontSize: 8,
@@ -271,37 +298,42 @@ class _HardwarePreampSlider extends StatelessWidget {
                       ),
                     ),
                     Positioned(
-                      top: knobY,
+                      top: knobY - 2,
                       child: Container(
-                        width: 24,
-                        height: 11,
+                        width: 26,
+                        height: 15,
                         decoration: BoxDecoration(
                           gradient: const LinearGradient(
                             begin: Alignment.topCenter,
                             end: Alignment.bottomCenter,
                             colors: [
                               AppColors.steelBlue,
-                              AppColors.midnightNavy,
+                              AppColors.oxfordBlue,
+                              AppColors.backgroundBlack,
                             ],
+                            stops: [0.0, 0.48, 1.0],
                           ),
-                          borderRadius: BorderRadius.circular(3),
+                          borderRadius: BorderRadius.circular(2.5),
                           border: Border.all(
-                            color: AppColors.accentSoft,
+                            color: AppColors.accentSoft.withValues(alpha: 0.72),
                             width: 0.8,
                           ),
                           boxShadow: [
                             BoxShadow(
-                              color: Colors.black.withValues(alpha: 0.7),
-                              blurRadius: 5,
-                              offset: const Offset(0, 3),
+                              color: Colors.black.withValues(alpha: 0.82),
+                              blurRadius: 6,
+                              offset: const Offset(0, 4),
                             ),
                           ],
                         ),
                         child: Center(
                           child: Container(
-                            width: 14,
-                            height: 1.5,
-                            color: AppColors.accentBright,
+                            width: 20,
+                            height: 2,
+                            decoration: BoxDecoration(
+                              color: AppColors.accentSoft,
+                              borderRadius: BorderRadius.circular(1),
+                            ),
                           ),
                         ),
                       ),
@@ -436,35 +468,63 @@ class HardwareFaderBank extends StatelessWidget {
                           Positioned(
                             top: knobY - 9,
                             child: Container(
-                              width: 18,
-                              height: 18,
+                              width: count <= 6 ? 28 : 22,
+                              height: count <= 6 ? 18 : 15,
                               decoration: BoxDecoration(
-                                shape: BoxShape.circle,
                                 gradient: LinearGradient(
-                                  begin: Alignment.topLeft,
-                                  end: Alignment.bottomRight,
+                                  begin: Alignment.topCenter,
+                                  end: Alignment.bottomCenter,
                                   colors: enabled
                                       ? const [
-                                          Color(0xFFFFFFFF),
-                                          Color(0xFFD0D8E8),
-                                          Color(0xFF7B879B),
+                                          AppColors.steelAccent,
+                                          AppColors.oxfordBlue,
+                                          AppColors.midnightNavy,
+                                          AppColors.backgroundBlack,
                                         ]
                                       : const [
-                                          Color(0xFF9EA5B5),
-                                          Color(0xFF565C6E),
+                                          AppColors.steelBlue,
+                                          AppColors.midnightNavy,
+                                          AppColors.backgroundBlack,
                                         ],
+                                  stops: enabled
+                                      ? const [0.0, 0.22, 0.72, 1.0]
+                                      : const [0.0, 0.5, 1.0],
                                 ),
+                                borderRadius: BorderRadius.circular(2.5),
                                 border: Border.all(
-                                  color: Colors.white.withValues(alpha: 0.78),
-                                  width: 0.8,
+                                  color: enabled
+                                      ? AppColors.accentSoft.withValues(alpha: 0.82)
+                                      : AppColors.chipBorder,
+                                  width: 0.85,
                                 ),
                                 boxShadow: [
                                   BoxShadow(
-                                    color: Colors.black.withValues(alpha: 0.75),
-                                    blurRadius: 6,
-                                    offset: const Offset(0, 3),
+                                    color: Colors.black.withValues(alpha: 0.85),
+                                    blurRadius: 7,
+                                    offset: const Offset(0, 4),
                                   ),
                                 ],
+                              ),
+                              child: Center(
+                                child: Container(
+                                  width: count <= 6 ? 22 : 16,
+                                  height: 2.0,
+                                  decoration: BoxDecoration(
+                                    color: enabled
+                                        ? AppColors.textPrimary
+                                        : AppColors.textMuted,
+                                    borderRadius: BorderRadius.circular(1),
+                                    boxShadow: enabled
+                                        ? [
+                                            BoxShadow(
+                                              color: AppColors.accentBright
+                                                  .withValues(alpha: 0.85),
+                                              blurRadius: 4,
+                                            ),
+                                          ]
+                                        : null,
+                                  ),
+                                ),
                               ),
                             ),
                           ),
@@ -474,7 +534,7 @@ class HardwareFaderBank extends StatelessWidget {
                               formatFreqHz(freq),
                               style: TextStyle(
                                 fontSize: count <= 6 ? 11.0 : (count <= 10 ? 9.5 : 10.5),
-                                fontWeight: FontWeight.w600,
+                                fontWeight: FontWeight.w700,
                                 color: enabled
                                     ? AppColors.textPrimary
                                     : AppColors.textMuted,
@@ -522,32 +582,64 @@ class _HardwareFadersPainter extends CustomPainter {
     final grooveEdge = Paint()
       ..color = AppColors.chipBorder
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 0.7;
+      ..strokeWidth = 0.8;
 
     final glowColor = enabled ? AppColors.accentBright : AppColors.textMuted;
 
     final glowTrack = Paint()
-      ..color = glowColor.withValues(alpha: enabled ? 0.94 : 0.45);
-    final glowBloom = Paint()
-      ..color = glowColor.withValues(alpha: enabled ? 0.36 : 0.0)
-      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 4);
+      ..color = glowColor.withValues(alpha: enabled ? 0.55 : 0.25);
+
+    final tickMajorPaint = Paint()
+      ..color = AppColors.accentSoft.withValues(alpha: 0.50)
+      ..strokeWidth = 1.0;
+    final tickMinorPaint = Paint()
+      ..color = AppColors.textSecondary.withValues(alpha: 0.30)
+      ..strokeWidth = 0.7;
+
+    // Subtle brushed-aluminum horizontal texture lines in dark Midnight Steel
+    final brushPaint = Paint()
+      ..color = AppColors.accentSoft.withValues(alpha: 0.03)
+      ..strokeWidth = 0.8;
+    for (double y = topPad; y <= topPad + trackHeight; y += 4.0) {
+      canvas.drawLine(Offset(0, y), Offset(size.width, y), brushPaint);
+    }
 
     for (final pt in points) {
+      // Calibrated hardware tick marks flanking each slot (+12, +8, +4, 0, -4, -8, -12)
+      const int totalDivs = 6;
+      for (int t = 0; t <= totalDivs; t++) {
+        final ty = topPad + (t / totalDivs) * trackHeight;
+        final isCenter = t == totalDivs ~/ 2;
+        final isOuter = t == 0 || t == totalDivs;
+        final tickLen = isCenter ? 13.0 : (isOuter ? 11.0 : 8.0);
+        final p = (isCenter || isOuter) ? tickMajorPaint : tickMinorPaint;
+        canvas.drawLine(
+          Offset(pt.dx - 4.5 - tickLen, ty),
+          Offset(pt.dx - 4.5, ty),
+          p,
+        );
+        canvas.drawLine(
+          Offset(pt.dx + 4.5, ty),
+          Offset(pt.dx + 4.5 + tickLen, ty),
+          p,
+        );
+      }
+
+      // Recessed dark mechanical fader slot
       final grooveRect = RRect.fromRectAndRadius(
-        Rect.fromLTWH(pt.dx - 2.6, topPad, 5.2, trackHeight),
-        const Radius.circular(3),
+        Rect.fromLTWH(pt.dx - 3.0, topPad, 6.0, trackHeight),
+        const Radius.circular(2.5),
       );
       canvas.drawRRect(grooveRect, grooveBg);
       canvas.drawRRect(grooveRect, grooveEdge);
 
-      final fillHeight = (topPad + trackHeight - pt.dy).clamp(2.0, trackHeight);
+      final centerLineY = topPad + trackHeight * 0.5;
+      final fillTop = pt.dy < centerLineY ? pt.dy : centerLineY;
+      final fillBottom = pt.dy > centerLineY ? pt.dy : centerLineY;
       final fillRect = RRect.fromRectAndRadius(
-        Rect.fromLTWH(pt.dx - 1.9, pt.dy, 3.8, fillHeight),
-        const Radius.circular(2),
+        Rect.fromLTRB(pt.dx - 1.4, fillTop, pt.dx + 1.4, fillBottom),
+        const Radius.circular(1.5),
       );
-      if (enabled) {
-        canvas.drawRRect(fillRect, glowBloom);
-      }
       canvas.drawRRect(fillRect, glowTrack);
     }
 
@@ -560,22 +652,13 @@ class _HardwareFadersPainter extends CustomPainter {
         curve.cubicTo(midX, p0.dy, midX, p1.dy, p1.dx, p1.dy);
       }
 
-      if (enabled) {
-        canvas.drawPath(
-          curve,
-          Paint()
-            ..color = AppColors.accentSoft.withValues(alpha: 0.38)
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = 5.0
-            ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 3.5),
-        );
-      }
       canvas.drawPath(
         curve,
         Paint()
-          ..color = enabled ? AppColors.accentSoft : glowColor
+          ..color = (enabled ? AppColors.accentSoft : glowColor)
+              .withValues(alpha: enabled ? 0.42 : 0.20)
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.9
+          ..strokeWidth = 1.4
           ..strokeCap = StrokeCap.round,
       );
     }
